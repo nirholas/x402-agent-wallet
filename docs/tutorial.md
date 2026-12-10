@@ -13,7 +13,7 @@ npm install
 cp .env.example .env
 ```
 
-Node 18+. The `.env.example` ships with working defaults on both rails, so nothing needs configuring to try it.
+Node `^22.20.0 || >=24.5.0`. The `.env.example` ships with working defaults on both rails, so nothing needs configuring to try it.
 
 ## 2. Write a policy
 
@@ -36,7 +36,7 @@ Node 18+. The `.env.example` ships with working defaults on both rails, so nothi
 
 Two things worth internalising:
 
-- **Only settled spends consume budget.** Evaluating an intent costs nothing, so an agent can ask freely before committing.
+- **Only settled spends consume budget.** Evaluating an intent with the library costs nothing, so an agent can ask freely before committing. The daemon's `/policy-check` charges $0.001 per call.
 - **Budget windows are UTC days.** Not rolling 24h. `spentTodayUsd` resets at midnight UTC.
 
 ## 3. Run the daemon

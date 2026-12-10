@@ -154,7 +154,7 @@ Body: `SpendIntent` (`merchant` and `amountUsd` required).
 }
 ```
 
-**400** when `merchant` or `amountUsd` is missing. A *denial* is a 200 with `allowed: false`.
+**400** when `merchant` is not a non-empty string, `amountUsd` is not a finite number of 0 or more, `rail` is not `evm` or `solana`, or `network`, `resource` or `approvalRef` is not a string. It is answered before the payment is verified or settled, so you are not charged. A *denial* is a 200 with `allowed: false`.
 
 ### `POST /record-spend` — free, `X-Admin-Key`
 
@@ -193,7 +193,7 @@ Discovery manifest: resources, prices, input/output schemas, both rails.
 | status | body | when |
 |---|---|---|
 | 402 | `{ x402Version, error, accepts[] }` | No/invalid/unsupported payment |
-| 400 | `{ error: "BAD_REQUEST", hint }` | Missing required fields |
+| 400 | `{ error: "BAD_REQUEST", hint }` | Missing or invalid fields (on `/policy-check`, before any charge) |
 | 401 | `{ error: "UNAUTHORIZED", hint }` | Bad or missing `X-Admin-Key` |
 | 500 | `{ error: "no_payment_rail" }` | Neither rail has a valid payTo |
 | 502 | `{ error: "facilitator_unreachable" \| "settlement_error" }` | Facilitator down; not charged |

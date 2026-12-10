@@ -3,8 +3,36 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>x402-agent-wallet — spending policy for x402 agents</title>
-<meta name="description" content="Wallet policy daemon and client wrapper for AI agents paying with x402 — budgets, per-merchant and per-rail caps, approval thresholds, signed verdicts. USDC on Base or Solana.">
+<title>x402-agent-wallet: spending policy for AI agents that pay over x402</title>
+<meta name="description" content="Spending-policy library and daemon for AI agents that pay over x402. Daily budgets, per-merchant and per-rail caps, allow and block lists, approval thresholds and HMAC-signed verdicts, enforced before a payment is signed. TypeScript, Base and Solana USDC.">
+<link rel="canonical" href="https://nirholas.github.io/x402-agent-wallet/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="x402-agent-wallet">
+<meta property="og:title" content="x402-agent-wallet: spending policy for AI agents that pay over x402">
+<meta property="og:description" content="Spending-policy library and daemon for AI agents that pay over x402. Daily budgets, per-merchant and per-rail caps, allow and block lists, approval thresholds and HMAC-signed verdicts, enforced before a payment is signed. TypeScript, Base and Solana USDC.">
+<meta property="og:url" content="https://nirholas.github.io/x402-agent-wallet/">
+<meta property="og:image" content="https://nirholas.github.io/x402-agent-wallet/og.svg">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="x402-agent-wallet: spending policy for AI agents that pay over x402">
+<meta name="twitter:description" content="Spending-policy library and daemon for AI agents that pay over x402. Daily budgets, per-merchant and per-rail caps, allow and block lists, approval thresholds and HMAC-signed verdicts, enforced before a payment is signed. TypeScript, Base and Solana USDC.">
+<meta name="twitter:image" content="https://nirholas.github.io/x402-agent-wallet/og.svg">
+<script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "x402-agent-wallet",
+  "description": "Spending-policy library and daemon for AI agents that pay over x402. Daily budgets, per-merchant and per-rail caps, allow and block lists, approval thresholds and HMAC-signed verdicts, enforced before a payment is signed. TypeScript, Base and Solana USDC.",
+  "url": "https://nirholas.github.io/x402-agent-wallet/",
+  "codeRepository": "https://github.com/nirholas/x402-agent-wallet",
+  "programmingLanguage": "TypeScript",
+  "runtimePlatform": "Node.js",
+  "license": "https://www.apache.org/licenses/LICENSE-2.0",
+  "author": {
+    "@type": "Person",
+    "name": "nirholas",
+    "url": "https://github.com/nirholas"
+  }
+}</script>
 <style>
   :root {
     --accent: #0052ff;
@@ -95,7 +123,7 @@
   <header>
     <span class="eyebrow">x402 Suite · infrastructure</span>
     <h1>x402-agent-wallet</h1>
-    <p class="tagline">The spending governor for agents that pay with x402. Budgets, per-merchant and per-rail caps, approval thresholds — enforced before anything is signed, and answered with a verdict you can prove.</p>
+    <p class="tagline">The spending governor for agents that pay with x402. Budgets, per-merchant and per-rail caps, approval thresholds - enforced before anything is signed, and answered with a verdict you can prove.</p>
     <div class="rails">
       <span class="pill">Pay in <strong>USDC on Base</strong></span>
       <span class="pill">or <strong>USDC on Solana</strong></span>
@@ -112,7 +140,7 @@
 
   <h2>The problem</h2>
   <p>Give an agent a funded wallet and an x402 client and it can spend money in a loop, at machine speed, with no human in the path. The failure modes are not exotic: a retry storm on a $0.05 endpoint, a prompt-injected merchant, a pricing bug that turns $0.001 into $1.00.</p>
-  <p><code>maxValue</code> in <code>x402-fetch</code> caps a <em>single</em> payment. That is not a budget. This is the budget — plus the caps, the allowlists, the approval threshold, and a signed record of every decision.</p>
+  <p><code>maxValue</code> in <code>x402-fetch</code> caps a <em>single</em> payment. That is not a budget. This is the budget - plus the caps, the allowlists, the approval threshold, and a signed record of every decision.</p>
 
   <h2>Enforce it client-side</h2>
   <pre><code>import { wrapPayerFetch, PolicyViolationError } from "x402-agent-wallet";
@@ -173,7 +201,7 @@ await payFetch("https://api.example.com/paid");   // PolicyViolationError if blo
       <tr><td><code>POST /verify</code></td><td class="price">free</td><td>Signature check on a verdict</td></tr>
     </tbody>
   </table>
-  <p><em>*requires <code>X-Admin-Key</code>.</em> A denial is a <strong>200</strong> with <code>allowed: false</code> — you paid for the answer, and "no" is the answer.</p>
+  <p><em>*requires <code>X-Admin-Key</code>.</em> A denial is a <strong>200</strong> with <code>allowed: false</code> - you paid for the answer, and "no" is the answer.</p>
 
   <h2>Rail-aware, end to end</h2>
   <table>
@@ -183,7 +211,7 @@ await payFetch("https://api.example.com/paid");   // PolicyViolationError if blo
       <tr><td>Solana</td><td><code>solana</code> / <code>solana-devnet</code></td><td><code>WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW</code></td><td>PayAI</td></tr>
     </tbody>
   </table>
-  <p><code>allowedRails</code> gates which chains the agent may touch, <code>perRailDailyUsd</code> caps each independently, <code>preferRail</code> picks when both are offered, and the ledger reports <code>spentTodayByRail</code>. On Solana the facilitator sponsors the network fee, so the agent needs only USDC — no SOL.</p>
+  <p><code>allowedRails</code> gates which chains the agent may touch, <code>perRailDailyUsd</code> caps each independently, <code>preferRail</code> picks when both are offered, and the ledger reports <code>spentTodayByRail</code>. On Solana the facilitator sponsors the network fee, so the agent needs only USDC - no SOL.</p>
 
   <h2>Docs</h2>
   <div class="cards">

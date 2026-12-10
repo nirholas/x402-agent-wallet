@@ -126,7 +126,7 @@ await payFetch("https://api.example.com/paid");   // throws PolicyViolationError
 | 402 | `invalid X-PAYMENT header: …` | Malformed base64/JSON payload. |
 | 402 | `unsupported rail: …` | You signed for a network this endpoint does not accept. |
 | 402 | `payment rejected: …` / `settlement failed: …` | Facilitator refused or could not settle. Not charged. |
-| 400 | `BAD_REQUEST` | Missing `merchant` / `amountUsd`, or `/verify` without `payload` + `signature`. |
+| 400 | `BAD_REQUEST` | `/policy-check` or `/record-spend` with a missing or non-string `merchant` or a non-finite or negative `amountUsd` (`/policy-check` also rejects a bad `rail`, `network`, `resource` or `approvalRef`), or `/verify` without `payload` + `signature`. On `/policy-check` this is answered before the payment is verified, so you are not charged. |
 | 401 | `UNAUTHORIZED` | `/ledger` or `/record-spend` without a valid `X-Admin-Key`. |
 | 500 | `no_payment_rail` | Server misconfigured: no valid payTo on either rail. |
 | 502 | `facilitator_unreachable` / `settlement_error` | Facilitator down. Retry; you were not charged. |

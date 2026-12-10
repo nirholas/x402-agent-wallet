@@ -1,43 +1,14 @@
 # x402-agent-wallet
 
-**The spending governor for agents that pay with x402.** Budgets, per-merchant and per-rail caps, approval thresholds — enforced *before* anything is signed, and answered with a verdict you can prove.
-
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
-[![x402](https://img.shields.io/badge/x402-payments-0052ff.svg)](https://x402.org)
-[![rails: Base + Solana](https://img.shields.io/badge/rails-Base%20%2B%20Solana-14f195.svg)](#both-rails-always)
+x402-agent-wallet is a TypeScript spending-policy library and small HTTP daemon for AI agents that pay over x402: it enforces daily budgets, per-request, per-merchant and per-rail caps, allow and block lists and an approval threshold before a payment is signed, and returns HMAC-signed verdicts. It holds no private keys and moves no funds itself: it decides, your payer (for example `x402-fetch`) signs.
 
 ```bash
 npm install @nirholas/x402-agent-wallet
 ```
 
-## The problem
+Requires Node `^22.20.0 || >=24.5.0`. Licensed Apache-2.0. Part of the [x402 Suite](https://github.com/nirholas/x402-suite).
 
-Give an agent a funded wallet and an x402 client and it can now spend money in a loop, at machine speed, with no human in the path. The failure modes are not exotic: a retry storm on a $0.05 endpoint, a prompt-injected merchant, a pricing bug that turns $0.001 into $1.00.
-
-`maxValue` in `x402-fetch` caps a *single* payment. That is not a budget. This package is the budget — plus the caps, the allowlists, the approval threshold, and a signed record of every decision.
-
-## Why x402 for this
-
-Per-request payment removes the natural brake that subscriptions provided: with an API key, overspending required a plan change; with x402, it requires nothing at all. The control has to move to the client, per call, before the signature. That is exactly where `wrapPayerFetch` sits.
-
-## Quickstart
-
-```bash
-git clone https://github.com/nirholas/x402-agent-wallet && cd x402-agent-wallet
-npm install
-cp .env.example .env      # already filled in with working defaults
-npm run dev
-```
-
-```bash
-curl -s -X POST localhost:4032/policy-check -H 'content-type: application/json' \
-  -d '{"merchant":"api.example.com","amountUsd":0.02}' | jq .accepts   # 402, both rails
-npm run client                                                          # pay it, get the verdict
-```
-
-## Use it as a library
-
-The important half. The policy check runs **inside** the payment-requirements selection step, so a blocked payment is never signed — nothing on-chain, nothing to refund.
+## Quickstart: enforce a policy inside your paying fetch
 
 ```ts
 import { wrapPayerFetch, PolicyViolationError } from "@nirholas/x402-agent-wallet";
@@ -63,29 +34,32 @@ const payFetch = wrapPayerFetch(fetch, {
 try {
   const res = await payFetch("https://api.example.com/paid");
 } catch (err) {
-  if (err instanceof PolicyViolationError) {
-    console.log("blocked:", err.verdict.reason, err.verdict.remainingBudget);
-  }
+  if (err instanceof PolicyViolationError) console.log("blocked:", err.verdict.reason);
 }
 ```
 
+The check runs while the payment requirement is being chosen, so a blocked payment is never signed and nothing reaches a chain. The merchant is the host you called (`URL.host`, port included), not anything the merchant writes in its 402 body. A settled payment is recorded in the engine's ledger when the 200 carries `X-PAYMENT-RESPONSE`.
+
 ```
-fetch → 402 → choose rail → POLICY CHECK → sign & retry → 200
-                                 │
-                                 └── PolicyViolationError (nothing was signed)
+fetch -> 402 -> choose rail -> policy check -> sign and retry -> 200
+                                   |
+                                   +-> PolicyViolationError (nothing was signed)
 ```
 
-### The public API
+The same policy also runs as a daemon when several agents share one budget (below).
+
+## Library API
 
 | export | what it is |
 |---|---|
-| `wrapPayerFetch(fetch, { signer, policy, onVerdict?, rails? })` | Policy-enforcing paying fetch. `signer` is one signer or `{ evm, svm }`. |
-| `PolicyEngine(policy, { ledgerFile?, ephemeral? })` | The evaluator + spend ledger. `check`, `checkAndLog`, `recordSpend`, `ledger`, `spentTodayUsd`, `railAllowed`, `policyDigest`. |
-| `PolicyViolationError` | Thrown instead of paying. Carries the full `verdict`. |
-| `NoUsableRailError` | The merchant offered no rail this wallet may use. |
-| `railOf(network)` | `"solana…"` → `"solana"`, else `"evm"`. |
-| `paywall(routePrices, { service })` | The dual-rail x402 middleware the daemon runs on — reusable in your own server. |
-| `sign` / `verify` / `signed` | HMAC-SHA256 over canonical JSON. |
+| `wrapPayerFetch(fetch, { signer, policy, onVerdict?, rails? })` | Policy-enforcing paying fetch. `signer` is one signer or `{ evm, svm }`. `policy` is a `WalletPolicy` or a `PolicyEngine`. |
+| `PolicyEngine(policy, { ledgerFile?, ephemeral? })` | Evaluator and ledger: `check`, `checkAndLog`, `recordSpend`, `ledger`, `spentTodayUsd`, `railAllowed`, `policyDigest`. |
+| `PolicyViolationError`, `NoUsableRailError` | Thrown instead of paying. The first carries the full verdict. |
+| `railOf(network)` | `solana*` networks are `"solana"`, everything else `"evm"`. |
+| `paywall(routePrices, { service, schemas?, validators? })` | The dual-rail x402 Express middleware the daemon runs on. |
+| `sign`, `verify`, `signed`, `canonicalize` | HMAC-SHA256 over canonical JSON. |
+
+`recordSpend` throws if `amountUsd` is negative, NaN or infinite.
 
 ### The policy
 
@@ -93,90 +67,118 @@ fetch → 402 → choose rail → POLICY CHECK → sign & retry → 200
 {
   "dailyBudgetUsd": 1.0,              // total per UTC day
   "perRequestMaxUsd": 0.1,            // hard ceiling on any single payment
-  "approvalThresholdUsd": 0.05,       // at/above this, an approvalRef is required
+  "approvalThresholdUsd": 0.05,       // at or above this, an approvalRef is required
   "perMerchantDailyUsd": { "api.example.com": 0.25 },
   "perRailDailyUsd": { "evm": 0.75, "solana": 0.75 },
-  "allowedMerchants": [],             // non-empty ⇒ allowlist only
+  "allowedMerchants": [],             // non-empty means allowlist only
   "blockedMerchants": ["evil.example"],
   "allowedNetworks": ["base-sepolia", "base", "solana", "solana-devnet"],
   "allowedRails": ["evm", "solana"],
-  "preferRail": "evm"                 // when both are offered
+  "preferRail": "evm"                 // when the merchant offers both
 }
 ```
 
-Only **settled** spends consume budget. Evaluating an intent — allowed or denied — costs nothing, so an agent can ask freely before committing.
+Checks run in this order and the first failure is the reason: invalid amount, blocked merchant, not on allowlist, network not allowed, rail not allowed, over per-request max, daily budget, merchant cap, rail cap, then the approval threshold. Only `spend` ledger entries (settled payments) count toward budgets. Budget windows are UTC days.
 
 ## The daemon
 
-Run it when several agents share one budget, or when a supervisor needs an auditable trail.
+```bash
+git clone https://github.com/nirholas/x402-agent-wallet && cd x402-agent-wallet
+npm install
+cp .env.example .env
+npm run dev                 # listens on PORT, default 4032
+npm test                    # 18 tests, no network needed
+```
 
-| route | price | what you get back |
+| route | price | what you get |
 |---|---|---|
-| `POST /policy-check` | **$0.001** | Signed verdict: `allowed`, `reason`, `requiresApproval`, every remaining budget, `policyDigest` |
-| `POST /record-spend` | free (admin) | Ledger entry for a settled payment |
-| `GET /ledger` | free (admin) | Spend history + per-rail totals |
-| `GET /policy` | free | The policy in force and its digest |
-| `POST /verify` | free | Signature check on a verdict |
-| `GET /health` | free | Liveness + advertised rails |
+| `POST /policy-check` | **$0.001** | `{ verdict: { payload, signature, algorithm: "HMAC-SHA256" }, paidWith }`. Body: `merchant`, `amountUsd`, optional `resource`, `network`, `rail`, `approvalRef`. |
+| `POST /record-spend` | free, `X-Admin-Key` | Ledger entry for a settled payment. |
+| `GET /ledger` | free, `X-Admin-Key` | Policy, digest, spend today (total and per rail) and every entry. |
+| `GET /policy` | free | Policy in force, its digest, spend today. |
+| `POST /verify` | free | `{ payload, signature }` returns `{ valid }`. |
+| `GET /health`, `GET /.well-known/x402` | free | Liveness and rails; discovery manifest. |
 
-A denial is a **200** with `allowed: false`. You paid for the answer, and "no" is the answer — returning 4xx would take the money and hand back nothing.
+Try it unpaid: `curl -s -X POST localhost:4032/policy-check -H 'content-type: application/json' -d '{"merchant":"api.example.com","amountUsd":0.02}'` returns the 402 challenge with both rails. `npm run client` pays it with `examples/agent-client.ts`.
 
-Why charge for `/policy-check` at all? A wallet daemon answering unbounded free queries is a denial-of-service target; the price is the rate limit. And `policyDigest` means a verdict is bound to the exact policy that produced it — change the rules and old verdicts stop matching.
+A denial is a paid `200` with `allowed: false`: you bought the answer. A body the check cannot evaluate (missing or non-string `merchant`, non-finite or negative `amountUsd`, unknown `rail`, non-string `network`, `resource` or `approvalRef`) is answered `400 BAD_REQUEST` before the payment is verified or settled, so it costs nothing. `policyDigest` binds a verdict to the exact policy that produced it.
 
-## Both rails, always
+## What the 402 asks for
 
-| rail | network | asset | payTo | facilitator |
-|---|---|---|---|---|
-| EVM | `base-sepolia` (or `base`) | USDC | `0x40252CFDF8B20Ed757D61ff157719F33Ec332402` | `x402.org/facilitator` |
-| Solana | `solana` (or `solana-devnet`) | USDC | `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW` | `facilitator.payai.network` |
+| | EVM rail | Solana rail |
+|---|---|---|
+| Amount | 1000 USDC base units ($0.001, 6 decimals) | same |
+| Network | `NETWORK`: `base-sepolia` (default) or `base` | `solana` (mainnet) unless `SOLANA_NETWORK=devnet`, then `solana-devnet` |
+| Pay to | `PAY_TO_ADDRESS` | `SOLANA_PAY_TO_ADDRESS` |
+| Facilitator | `FACILITATOR_URL`, default `https://x402.org/facilitator` | `SOLANA_FACILITATOR_URL`, default `https://facilitator.payai.network` |
+| Timeout | `maxTimeoutSeconds: 60` | same |
 
-Policies are rail-aware end to end: `allowedRails` gates which chains the agent may touch, `perRailDailyUsd` caps each independently, `preferRail` picks when both are offered, and the ledger reports `spentTodayByRail`. On Solana the facilitator's `extra.feePayer` sponsors the network fee, so the agent needs only USDC — no SOL.
+Both rails appear in every challenge and the payer picks one. On Solana the facilitator's fee payer covers the network fee, so the payer needs USDC only. The x402.org facilitator lists test networks only, so for `base` mainnet point `FACILITATOR_URL` at one that supports it (the payai facilitator lists `base`). A missing or invalid payment is a `402`; a facilitator that cannot be reached is a `502`; if neither rail has a valid receive address the daemon answers `500 no_payment_rail`.
 
-Set `PAY_TO_ADDRESS` / `SOLANA_PAY_TO_ADDRESS` to receive funds yourself.
+## Configuration
 
-## How x402 works here
+| variable | default | meaning |
+|---|---|---|
+| `PORT` | `4032` | HTTP port |
+| `PAY_TO_ADDRESS`, `SOLANA_PAY_TO_ADDRESS` | the x402 Suite's public addresses | Where the $0.001 fees go. Set your own to be paid. |
+| `NETWORK` | `base-sepolia` | `base` for mainnet |
+| `SOLANA_NETWORK` | mainnet (`.env.example` says `mainnet-beta`) | Only the value `devnet` selects devnet; anything else is mainnet |
+| `FACILITATOR_URL`, `SOLANA_FACILITATOR_URL`, `SOLANA_RPC_URL`, `SOLANA_FEE_PAYER` | see above | Facilitators, Solana RPC, optional fee payer |
+| `POLICY_FILE` | `config/policy.json` | Policy. If unreadable, falls back to `{ dailyBudgetUsd: 1, perRequestMaxUsd: 0.1 }`. |
+| `LEDGER_FILE` | `data/spend-ledger.json` | Ledger persisted as JSON |
+| `ADMIN_KEY` | `dev-admin-key` | Guards `/ledger` and `/record-spend` |
+| `SIGNING_SECRET` | a public dev value | HMAC key for verdicts |
+| `PUBLIC_BASE_URL` | unset | Origin used in the 402 `resource` field behind a proxy |
 
-```
-  agent                     wallet daemon                   facilitator
-    │  POST /policy-check        │                              │
-    │ ──────────────────────────▶│                              │
-    │  402 { accepts: [base, solana] }                           │
-    │ ◀──────────────────────────│                              │
-    │  sign chosen rail          │                              │
-    │  POST + X-PAYMENT          │                              │
-    │ ──────────────────────────▶│ verify ─────────────────────▶│
-    │                            │ settle ─────────────────────▶│
-    │  200 { verdict: {payload, signature} } + X-PAYMENT-RESPONSE│
-    │ ◀──────────────────────────│                              │
-```
+Set `ADMIN_KEY` and `SIGNING_SECRET` before exposing the daemon: both defaults are published in this repository and the daemon does not warn when they are in use. Verdicts are HMAC signatures, so anyone holding `SIGNING_SECRET` can mint them, and `/verify` can only vouch for signatures made with the daemon's own secret.
 
-## Real backend / API keys
+## Known limitations
 
-None needed. The policy engine, the ledger and the signing are all real and local — there is no upstream service to key into, and no fixture data anywhere in this repo. The only external calls are to the x402 facilitators that verify and settle payments, and both defaults are free and keyless.
+- It is advisory. It cannot stop a payer that skips the wrapper or ignores a verdict.
+- No budget reservation. A check does not hold the money, so concurrent agents can each be approved for the same last dollar until a `spend` is recorded. `approved-intent` ledger entries do not consume budget.
+- `wrapPayerFetch` converts `maxAmountRequired` to dollars as `value / 1e6`, assuming 6-decimal USDC. It does not inspect the asset.
+- With a plain `WalletPolicy`, the library ledger is in memory and starts empty each process. Pass a `PolicyEngine` with a `ledgerFile` to persist and share it.
+- The daemon appends every paid check to the ledger file with no pruning.
+- `/policy-check` charges $0.001 even when the verdict is a denial. Evaluating an intent with the library `check()` costs nothing.
+- The Solana rail defaults to mainnet, so a payer who picks it spends real USDC. Set `SOLANA_NETWORK=devnet` to test.
+- The default receive addresses belong to the x402 Suite, not to you.
+- `ADMIN_KEY` is compared with plain string equality.
 
-`ADMIN_KEY` guards `/ledger` and `/record-spend`; `SIGNING_SECRET` signs verdicts. Both have dev defaults and both must be set before you expose the daemon.
+## FAQ
 
-## For AI agents
+### What is x402-agent-wallet?
+A spending-policy engine for agents that pay with x402. It checks an intended payment against budgets, caps, allow and block lists and an approval threshold, and answers allow or deny with a reason. It is not a wallet in the custody sense: it never sees private keys.
 
-- **`skill.md`** — the agent-facing contract: endpoints, prices, verdict schema, every denial reason.
-- **`/.well-known/x402`** — machine-readable manifest, served by the app and committed at `public/.well-known/x402`.
-- **`openapi.json`** — OpenAPI 3.1 including the 402 response and `PaymentRequirements`.
-- **MCP** — `examples/mcp-tool.md` exposes `check_spend` as a Claude tool, so the model asks before it buys.
-- **Discovery** — list your deployment on [x402scan.com](https://x402scan.com), the x402 Bazaar, and [agentic.market](https://agentic.market).
+### How do I stop my agent overspending on x402?
+Wrap the paying fetch with `wrapPayerFetch`. The policy runs before the payment is signed and throws `PolicyViolationError` on a violation, so a blocked payment is never signed or settled. `x402-fetch`'s `maxValue` only caps one payment; this adds daily, per-merchant and per-rail budgets.
+
+### Does it work on both Base and Solana?
+Yes. Rails are `evm` (USDC on Base or Base Sepolia) and `solana` (USDC). `allowedRails`, `perRailDailyUsd` and `preferRail` apply to each. The merchant must offer the rail and your signer must support it.
+
+### Does it cost anything to use?
+The library is free. The daemon's `POST /policy-check` costs $0.001 USDC per call, denials included. The other routes are free.
+
+### Can a merchant bypass my blocklist?
+Not by what its 402 says. The merchant checked is the host of the URL your code called, taken before any 402 is read.
+
+### What happens when a body is invalid?
+`POST /policy-check` with a bad body returns `400 BAD_REQUEST` before payment is verified or settled, and you are not charged. After a valid payment, a denial is a `200` with `allowed: false`.
+
+### Is the verdict a proof?
+It is an HMAC-SHA256 signature over the canonical JSON verdict, checkable with `POST /verify` or `verify()` by anyone who has the shared `SIGNING_SECRET`. It is not a public-key signature, so a third party without the secret cannot check it independently.
+
+### Where is the ledger stored?
+In `LEDGER_FILE` (default `data/spend-ledger.json`) for the daemon, or in memory for `wrapPayerFetch` with a plain policy.
 
 ## Docs
 
-Full docs: **https://nirholas.github.io/x402-agent-wallet/** — [tutorial](https://nirholas.github.io/x402-agent-wallet/tutorial), [API reference](https://nirholas.github.io/x402-agent-wallet/api), [for agents](https://nirholas.github.io/x402-agent-wallet/agents).
-
-## Support
+Full docs: **https://nirholas.github.io/x402-agent-wallet/** ([tutorial](https://nirholas.github.io/x402-agent-wallet/tutorial), [API reference](https://nirholas.github.io/x402-agent-wallet/api), [for agents](https://nirholas.github.io/x402-agent-wallet/agents)). Agent-facing contract: [skill.md](./skill.md), [openapi.json](./openapi.json), and `/.well-known/x402` on a running daemon. `examples/mcp-tool.md` shows a `check_spend` tool for Claude.
 
 Questions, bugs, integrations: **nichxbt@gmail.com**
 
-Part of the [x402 Suite](https://github.com/nirholas/x402-suite).
-
 ## License
 
-Apache-2.0 — see [LICENSE](./LICENSE).
+Apache-2.0, see [LICENSE](./LICENSE).
 
 ## Star History
 

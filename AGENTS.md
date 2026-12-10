@@ -4,28 +4,28 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 
 ## What this repository is
 
-Wallet policy daemon for agents - budgets, per-merchant caps, approval thresholds, signed policy verdicts
+`@nirholas/x402-agent-wallet`: a spending-policy library plus an Express daemon for agents that pay over x402. It decides (budgets, caps, allow and block lists, approval threshold) and signs verdicts with HMAC-SHA256. It holds no keys and moves no funds.
 
 - Homepage: https://nirholas.github.io/x402-agent-wallet/
 - Source: https://github.com/nirholas/x402-agent-wallet
-- Primary language: TypeScript
+- Primary language: TypeScript (ESM, strict)
 - License: Apache License 2.0 (see the LICENSE file)
 
 ## Repository layout
 
-- `config/`
-- `docs/`
-- `examples/`
-- `public/`
-- `src/`
-- `README.md`
-- `LICENSE`
-- `package.json`
+- `src/policy.ts`: `PolicyEngine`, `WalletPolicy`, the ordered checks and the JSON ledger.
+- `src/wrap.ts`: `wrapPayerFetch`, the client-side enforcement around `x402-fetch`.
+- `src/payments.ts`: the dual-rail x402 `paywall` middleware (EVM and Solana, each with its own facilitator).
+- `src/server.ts`: the daemon (port 4032): `POST /policy-check` paid, the rest free.
+- `src/sign.ts`: HMAC-SHA256 over canonical JSON. `src/index.ts`: public exports.
+- `config/policy.json`: the policy the daemon loads. `tests/`: `tsx --test` suites.
+- `public/.well-known/x402`, `openapi.json`, `skill.md`: the machine-readable contract. `docs/` is the GitHub Pages site. `plugins/` is a Claude Code plugin.
 
 ## Setup
 
 ```bash
 npm install
+cp .env.example .env
 ```
 
 ## Commands
@@ -33,10 +33,19 @@ npm install
 | Task | Command |
 |---|---|
 | dev | `npm run dev` |
-| start | `npm start` |
+| test | `npm test` (uses a local stub facilitator, no network) |
+| typecheck | `npx tsc --noEmit` |
 | build | `npm run build` |
+| start | `npm start` |
 
-Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
+Node `^22.20.0 || >=24.5.0`.
+
+## Rules specific to this repo
+
+- A paid route must validate its request before the payment settles. `paywall` takes `validators` keyed like the route prices (`"POST /policy-check"`): return `{ status, body }` to reject, or `null`. Validators run only when an `X-PAYMENT` header is present, so unpaid requests still get the 402.
+- The merchant for policy purposes is the host of the URL the caller requested. Never derive it from the 402 body, which the merchant controls.
+- `recordSpend` must reject negative, NaN and infinite amounts; a negative spend would credit the budget.
+- Keep `README.md`, `skill.md`, `docs/api.md` and `openapi.json` in step when a status code or error changes.
 
 ## Conventions
 

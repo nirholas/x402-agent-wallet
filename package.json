@@ -1,7 +1,7 @@
 {
   "name": "@nirholas/x402-agent-wallet",
   "version": "0.1.0",
-  "description": "Wallet policy daemon for agents — budgets, per-merchant caps, approval thresholds, signed policy verdicts",
+  "description": "Spending-policy library and daemon for AI agents that pay over x402: daily budgets, per-merchant and per-rail caps, approval thresholds and HMAC-signed verdicts. Holds no keys.",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -21,7 +21,12 @@
     "spending-caps",
     "budgets",
     "policy",
-    "guardrails"
+    "guardrails",
+    "typescript",
+    "express",
+    "paywall",
+    "http-402",
+    "spending-limits"
   ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
