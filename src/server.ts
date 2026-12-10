@@ -43,15 +43,41 @@ const PRICES: Record<string, string> = {
 // challenge (`accepts[].outputSchema`), so an agent that hits the paywall knows
 // how to call the route and what it will get back without reading the OpenAPI
 // document first. Generated from openapi.json — see src/schemas.ts.
-app.use(paywall(PRICES, { service: "x402-agent-wallet", schemas: ROUTE_SCHEMAS }));
+const POLICY_CHECK_HINT =
+  'POST { merchant: string, amountUsd: number >= 0, resource?: string, network?: string, rail?: "evm" | "solana", approvalRef?: string }';
+
+/** The reason a /policy-check body cannot be evaluated, or null when it can. */
+function policyCheckProblem(body: Partial<Record<keyof SpendIntent, unknown>>): string | null {
+  if (typeof body.merchant !== "string" || body.merchant.trim() === "") return "merchant must be a non-empty string";
+  if (typeof body.amountUsd !== "number" || !Number.isFinite(body.amountUsd) || body.amountUsd < 0) {
+    return "amountUsd must be a finite number, 0 or more";
+  }
+  for (const key of ["resource", "network", "approvalRef"] as const) {
+    if (body[key] !== undefined && typeof body[key] !== "string") return `${key} must be a string`;
+  }
+  if (body.rail !== undefined && body.rail !== "evm" && body.rail !== "solana") return 'rail must be "evm" or "solana"';
+  return null;
+}
+
+// Validation runs before the payment is settled: a body that cannot be
+// evaluated is a 400 and costs the caller nothing.
+app.use(
+  paywall(PRICES, {
+    service: "x402-agent-wallet",
+    schemas: ROUTE_SCHEMAS,
+    validators: {
+      "POST /policy-check": (req) => {
+        const problem = policyCheckProblem((req.body ?? {}) as Record<string, unknown>);
+        return problem ? { status: 400, body: { error: "BAD_REQUEST", message: problem, hint: POLICY_CHECK_HINT } } : null;
+      },
+    },
+  }),
+);
 
 app.post("/policy-check", (req, res) => {
   const body = (req.body ?? {}) as Partial<SpendIntent>;
   if (!body.merchant || typeof body.amountUsd !== "number") {
-    res.status(400).json({
-      error: "BAD_REQUEST",
-      hint: "POST { merchant: string, amountUsd: number, resource?, network?, rail?, approvalRef? }",
-    });
+    res.status(400).json({ error: "BAD_REQUEST", hint: POLICY_CHECK_HINT });
     return;
   }
   const verdict = engine.checkAndLog({
@@ -73,8 +99,14 @@ app.post("/record-spend", (req, res) => {
     return;
   }
   const body = (req.body ?? {}) as { merchant?: string; amountUsd?: number; resource?: string; network?: string; verdictId?: string };
-  if (!body.merchant || typeof body.amountUsd !== "number") {
-    res.status(400).json({ error: "BAD_REQUEST", hint: "POST { merchant, amountUsd, resource?, network?, verdictId? }" });
+  if (
+    typeof body.merchant !== "string" || body.merchant.trim() === "" ||
+    typeof body.amountUsd !== "number" || !Number.isFinite(body.amountUsd) || body.amountUsd < 0
+  ) {
+    res.status(400).json({
+      error: "BAD_REQUEST",
+      hint: "POST { merchant: string, amountUsd: number >= 0, resource?, network?, verdictId? }",
+    });
     return;
   }
   const entry = engine.recordSpend({

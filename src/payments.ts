@@ -48,6 +48,13 @@ export interface PaywallOptions {
    * copied verbatim into `accepts[].outputSchema` on every rail.
    */
   schemas?: Record<string, RouteSchema>;
+  /**
+   * Per-route request checks, keyed exactly like `routePrices`. Run once a
+   * payment header is present and before it is verified or settled; return a
+   * response to reject a request that could never be served, so the buyer is
+   * not charged for it. An unpaid request still gets the 402 challenge.
+   */
+  validators?: Record<string, (req: Request) => { status: number; body: unknown } | null>;
 }
 
 /** Settlement receipt attached to the request once payment clears. */
@@ -296,6 +303,13 @@ export function paywall(routePrices: RoutePrices, opts: PaywallOptions): Request
         accepts,
         `unsupported rail: this endpoint does not accept ${payload.scheme} on ${payload.network}`,
       );
+    }
+
+    // ---- Reject requests the handler would refuse, before any money moves ----
+    const rejection = opts.validators?.[key]?.(req);
+    if (rejection) {
+      res.status(rejection.status).json(rejection.body);
+      return;
     }
 
     const facilitator = useFacilitator({ url: facilitatorFor(requirement.network) as `${string}://${string}` });

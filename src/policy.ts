@@ -208,6 +208,9 @@ export class PolicyEngine {
     rail?: "evm" | "solana";
     verdictId?: string;
   }): SpendEntry {
+    if (typeof input.amountUsd !== "number" || !Number.isFinite(input.amountUsd) || input.amountUsd < 0) {
+      throw new Error("amountUsd must be a finite, non-negative number");
+    }
     const entry: SpendEntry = {
       id: `entry_${randomUUID()}`,
       kind: "spend",

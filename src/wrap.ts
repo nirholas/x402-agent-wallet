@@ -68,7 +68,7 @@ export function wrapPayerFetch(
     let approved: { verdict: PolicyVerdict; requirement: PaymentRequirements } | undefined;
 
     const select = (accepts: PaymentRequirements[]): PaymentRequirements => {
-      const merchant = merchantOf(accepts[0]?.resource, input);
+      const merchant = merchantOf(input);
 
       // Narrow to rails this wallet can sign for and the policy permits, in the
       // policy's stated preference order.
@@ -105,7 +105,7 @@ export function wrapPayerFetch(
 
     if (approved && response.ok && response.headers.get("x-payment-response")) {
       engine.recordSpend({
-        merchant: merchantOf(approved.requirement.resource, input),
+        merchant: merchantOf(input),
         amountUsd: Number(approved.requirement.maxAmountRequired) / 1e6,
         resource: approved.requirement.resource,
         network: approved.requirement.network,
@@ -127,14 +127,16 @@ function isMultiNetwork(signer: Signer | MultiNetworkSigner): signer is MultiNet
   return typeof signer === "object" && signer !== null && "evm" in signer && "svm" in signer;
 }
 
-function merchantOf(resource: string | undefined, input: RequestInfo): string {
+/**
+ * The host being paid is the host the agent called. The 402 body is written by
+ * the merchant, so its `resource` field must not decide which allowlist,
+ * blocklist or per-merchant cap applies: a blocked host could otherwise name an
+ * allowed one and be paid.
+ */
+function merchantOf(input: RequestInfo | URL): string {
   try {
-    if (resource) return new URL(resource).host;
-  } catch {
-    // fall through to the request URL
-  }
-  try {
-    return new URL(typeof input === "string" ? input : input.url).host;
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return new URL(url).host;
   } catch {
     return "unknown";
   }

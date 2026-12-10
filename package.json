@@ -41,7 +41,8 @@
     "dev": "tsx src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "client": "tsx examples/agent-client.ts"
+    "client": "tsx examples/agent-client.ts",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "@solana/spl-token": "^0.4.15",
