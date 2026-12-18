@@ -1,6 +1,6 @@
 {
   "name": "@nirholas/x402-agent-wallet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Spending-policy library and daemon for AI agents that pay over x402: daily budgets, per-merchant and per-rail caps, approval thresholds and HMAC-signed verdicts. Holds no keys.",
   "type": "module",
   "license": "Apache-2.0",
@@ -51,13 +51,16 @@
   },
   "dependencies": {
     "@solana/spl-token": "^0.4.15",
-    "@solana/web3.js": "^3.2.1",
+    "@solana/web3.js": "^1.99.0",
     "@three-ws/x402-payment-modal": "^1.2.1",
+    "@x402/core": "^2.34.0",
+    "@x402/evm": "^2.34.0",
+    "@x402/extensions": "^2.34.0",
+    "@x402/fetch": "^2.34.0",
+    "@x402/svm": "^2.34.0",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "viem": "^2.58.10",
-    "x402": "^1.2.0",
-    "x402-fetch": "^1.2.0"
+    "viem": "^2.58.10"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

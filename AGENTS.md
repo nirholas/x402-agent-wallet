@@ -14,7 +14,8 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 ## Repository layout
 
 - `src/policy.ts`: `PolicyEngine`, `WalletPolicy`, the ordered checks and the JSON ledger.
-- `src/wrap.ts`: `wrapPayerFetch`, the client-side enforcement around `x402-fetch`.
+- `src/wrap.ts`: `wrapPayerFetch`, the client-side enforcement around `@x402/fetch` (policy checked in `onBeforePaymentCreation` against the chosen requirement's `amount`).
+- `src/x402.ts`: the shared x402 v2 protocol layer, copied verbatim across the x402 suite; do not edit it.
 - `src/payments.ts`: the dual-rail x402 `paywall` middleware (EVM and Solana, each with its own facilitator).
 - `src/server.ts`: the daemon (port 4032): `POST /policy-check` paid, the rest free.
 - `src/sign.ts`: HMAC-SHA256 over canonical JSON. `src/index.ts`: public exports.
@@ -42,7 +43,7 @@ Node `^22.20.0 || >=24.5.0`.
 
 ## Rules specific to this repo
 
-- A paid route must validate its request before the payment settles. `paywall` takes `validators` keyed like the route prices (`"POST /policy-check"`): return `{ status, body }` to reject, or `null`. Validators run only when an `X-PAYMENT` header is present, so unpaid requests still get the 402.
+- A paid route must validate its request before the payment settles. `paywall` takes `validators` keyed like the route prices (`"POST /policy-check"`): return `{ status, body }` to reject, or `null`. Validators run only when a `PAYMENT-SIGNATURE` header is present, so unpaid requests still get the 402. The paywall also settles only after the handler answered below 400, so a 4xx from the handler is not charged either.
 - The merchant for policy purposes is the host of the URL the caller requested. Never derive it from the 402 body, which the merchant controls.
 - `recordSpend` must reject negative, NaN and infinite amounts; a negative spend would credit the budget.
 - Keep `README.md`, `skill.md`, `docs/api.md` and `openapi.json` in step when a status code or error changes.

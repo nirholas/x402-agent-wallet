@@ -101,9 +101,11 @@
   <h2>Call it</h2>
   <pre><code>curl -i -X POST http://localhost:4032/policy-check \
   -H &#x27;content-type: application/json&#x27; -d &#x27;{}&#x27;</code></pre>
-  <p class="desc">An unpaid request returns <code>402</code> with an <code>accepts</code> array holding both
-  rails, each carrying <code>outputSchema.input</code> / <code>outputSchema.output</code> — everything an
-  agent needs to pay and then call the route correctly.</p>
+  <p class="desc">An unpaid request returns <code>402</code> with an x402 v2 challenge in the
+  <code>PAYMENT-REQUIRED</code> header (and the body): an <code>accepts</code> array holding both rails, and
+  the Bazaar extension <code>extensions.bazaar</code> describing the route's input and output — everything an
+  agent needs to pay and then call the route correctly. Pay with any x402 v2 client in
+  <code>PAYMENT-SIGNATURE</code>; the payment settles only if the route answers below 400.</p>
 
   <footer>
     <a href="/openapi.json">OpenAPI</a> ·

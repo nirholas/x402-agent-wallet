@@ -11,7 +11,7 @@ Two shapes here, and the difference matters.
 ## Install
 
 ```bash
-npm install @modelcontextprotocol/sdk x402-agent-wallet x402-fetch viem zod
+npm install @modelcontextprotocol/sdk x402-agent-wallet @x402/fetch @x402/evm @x402/core viem zod
 ```
 
 ## Shape A: ask before buying
@@ -21,7 +21,9 @@ npm install @modelcontextprotocol/sdk x402-agent-wallet x402-fetch viem zod
 ```ts
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { wrapFetchWithPayment, decodeXPaymentResponse } from "x402-fetch";
+import { decodePaymentResponseHeader } from "@x402/core/http";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 
@@ -29,7 +31,12 @@ const BASE_URL = process.env.WALLET_URL ?? "http://localhost:4032";
 const ADMIN_KEY = process.env.ADMIN_KEY ?? "dev-admin-key";
 
 const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
-const pay = wrapFetchWithPayment(fetch, account, 10_000n);   // ≤ $0.01 per call
+const client = new x402Client().register("eip155:*", new ExactEvmScheme(account));
+// ≤ $0.01 per call: checked against the requirement before anything is signed.
+client.onBeforePaymentCreation(async ({ selectedRequirements }) => {
+  if (BigInt(selectedRequirements.amount) > 10_000n) return { abort: true, reason: "over $0.01 per call" };
+});
+const pay = wrapFetchWithPayment(fetch, client);
 
 const server = new McpServer({ name: "x402-agent-wallet", version: "0.1.0" });
 
@@ -42,7 +49,7 @@ server.tool(
     merchant: z.string().describe("Merchant host or URL, e.g. api.example.com"),
     amountUsd: z.number().positive().describe("Proposed spend in USD"),
     resource: z.string().optional().describe("The resource URL being purchased"),
-    network: z.string().optional().describe("base-sepolia | base | solana | solana-devnet"),
+    network: z.string().optional().describe("CAIP-2 id (eip155:84532, solana:…) or base-sepolia | base | solana | solana-devnet"),
     approvalRef: z.string().optional().describe("Human sign-off id for above-threshold spends"),
   },
   async (intent) => {
@@ -52,13 +59,13 @@ server.tool(
       body: JSON.stringify(intent),
     });
     const body = await res.json();
-    const receiptHeader = res.headers.get("x-payment-response");
+    const receiptHeader = res.headers.get("PAYMENT-RESPONSE");
     return {
       content: [
         {
           type: "text",
           text: JSON.stringify(
-            { ...body, paymentReceipt: receiptHeader ? decodeXPaymentResponse(receiptHeader) : null },
+            { ...body, paymentReceipt: receiptHeader ? decodePaymentResponseHeader(receiptHeader) : null },
             null,
             2,
           ),
@@ -98,12 +105,14 @@ The model can't route around this one — no tool call, no decision, no prompt t
 
 ```ts
 import { wrapPayerFetch, PolicyViolationError, NoUsableRailError } from "x402-agent-wallet";
-import { createSigner } from "x402-fetch";
+import { privateKeyToAccount } from "viem/accounts";
+import { createKeyPairSignerFromBytes } from "@solana/kit";
+import { base58 } from "@scure/base";
 
 const payFetch = wrapPayerFetch(fetch, {
   signer: {
-    evm: await createSigner("base-sepolia", process.env.EVM_KEY!),
-    svm: await createSigner("solana", process.env.SOLANA_KEY!),
+    evm: privateKeyToAccount(process.env.EVM_KEY as `0x${string}`),
+    svm: await createKeyPairSignerFromBytes(base58.decode(process.env.SOLANA_KEY!)),
   },
   policy: {
     dailyBudgetUsd: 1,

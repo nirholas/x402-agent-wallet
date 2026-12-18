@@ -18,25 +18,42 @@ curl -s <BASE_URL>/policy | jq   # free: read the rules before proposing a spend
 
 ## 2. Paying — either rail
 
-Every 402 lists both rails; pick whichever your wallet holds.
+Every 402 lists both rails; pick whichever your wallet holds. The challenge is x402 v2: base64 JSON in the `PAYMENT-REQUIRED` header, and the same object as the body.
 
 ```jsonc
 {
-  "x402Version": 1,
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": { "url": "<BASE_URL>/policy-check", "description": "x402-agent-wallet: …",
+                "mimeType": "application/json", "serviceName": "x402-agent-wallet" },
   "accepts": [
-    { "scheme": "exact", "network": "base-sepolia", "maxAmountRequired": "1000",
-      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
+    { "scheme": "exact", "network": "eip155:84532", "amount": "1000",
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "maxTimeoutSeconds": 60,
       "extra": { "name": "USDC", "version": "2" } },
-    { "scheme": "exact", "network": "solana", "maxAmountRequired": "1000",
-      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "extra": { "name": "USD Coin", "decimals": 6, "feePayer": "2wKup…" } }
-  ]
+    { "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "1000",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "maxTimeoutSeconds": 60,
+      "extra": { "feePayer": "<the facilitator's fee payer>" } }
+  ],
+  "extensions": { "bazaar": { … } }
 }
 ```
 
-On Solana, `extra.feePayer` is the facilitator's sponsor: it pays the SOL network fee, so you need **only USDC, no SOL**. See [`examples/agent-client.ts`](https://github.com/nirholas/x402-agent-wallet/blob/main/examples/agent-client.ts) for both flows.
+Networks are CAIP-2 ids: `eip155:84532` is Base Sepolia and `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` is Solana Devnet, the defaults. With `NETWORK=base` the server offers `eip155:8453` and `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` (mainnet). `extra.feePayer` is the facilitator's fee payer, read from its `/supported` list; it pays the SOL network fee, so a Solana payer needs **only USDC, no SOL**.
+
+Pay with any x402 v2 client; it resends the request with `PAYMENT-SIGNATURE`:
+
+```ts
+import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { privateKeyToAccount } from "viem/accounts";
+
+const client = new x402Client().register("eip155:*", new ExactEvmScheme(privateKeyToAccount(KEY)));
+const pay = wrapFetchWithPayment(fetch, client);
+```
+
+The payment settles only if `/policy-check` answers below 400. See [`examples/agent-client.ts`](https://github.com/nirholas/x402-agent-wallet/blob/main/examples/agent-client.ts) for both flows.
 
 ## 3. What you get
 
@@ -74,16 +91,18 @@ curl -s -X POST <BASE_URL>/verify -H 'content-type: application/json' \
 
 ## 4. Better: enforce it locally
 
-Calling a remote daemon before every payment costs a round trip and $0.001, and it only works if you remember to report what you actually spent. `wrapPayerFetch` closes both gaps — the check runs inside the payment-selection step, so a blocked payment is never signed:
+Calling a remote daemon before every payment costs a round trip and $0.001, and it only works if you remember to report what you actually spent. `wrapPayerFetch` closes both gaps — the check runs after a payment requirement is chosen and before it is signed (the `@x402/fetch` client's `onBeforePaymentCreation` hook, against the requirement's `amount`), so a blocked payment is never signed:
 
 ```ts
 import { wrapPayerFetch, PolicyViolationError, NoUsableRailError } from "x402-agent-wallet";
-import { createSigner } from "x402-fetch";
+import { privateKeyToAccount } from "viem/accounts";
+import { createKeyPairSignerFromBytes } from "@solana/kit";
+import { base58 } from "@scure/base";
 
 const payFetch = wrapPayerFetch(fetch, {
   signer: {
-    evm: await createSigner("base-sepolia", process.env.EVM_KEY!),
-    svm: await createSigner("solana", process.env.SOLANA_KEY!),
+    evm: privateKeyToAccount(process.env.EVM_KEY as `0x${string}`),
+    svm: await createKeyPairSignerFromBytes(base58.decode(process.env.SOLANA_KEY!)),
   },
   policy: { dailyBudgetUsd: 1, perRequestMaxUsd: 0.05, perRailDailyUsd: { solana: 0.5 } },
 });
@@ -96,9 +115,9 @@ try {
 }
 ```
 
-Settled spends are recorded automatically from the `X-PAYMENT-RESPONSE` header, so budgets track reality rather than intent.
+Settled spends are recorded automatically from the `PAYMENT-RESPONSE` header, so budgets track reality rather than intent.
 
-The policy is evaluated against the **merchant's advertised price** (`maxAmountRequired`), which is the only amount that can be signed — not whatever number your reasoning produced.
+The policy is evaluated against the **merchant's advertised price** (`amount`), which is the only amount that can be signed — not whatever number your reasoning produced.
 
 ## 5. Rails, concretely
 
@@ -115,18 +134,17 @@ The policy is evaluated against the **merchant's advertised price** (`maxAmountR
 
 ## 7. Protocol version and schemas
 
-Every `accepts` entry carries `outputSchema.input` (how to build the request) and
-`outputSchema.output` (the JSON Schema of the 200 body), generated from
-`openapi.json`. A 402 is therefore enough on its own: pay, then call the route
-exactly as `input` describes and parse what `output` promises — no second fetch
-of the spec required.
+Every 402 carries the x402 v2 Bazaar extension, `extensions.bazaar`: `info.input`
+(how to build the request), `info.output` (an example 200 body) and `schema` (the
+JSON Schema of both), generated from `openapi.json`. A 402 is therefore enough on
+its own: pay, then call the route exactly as the input describes and parse what
+the output promises — no second fetch of the spec required.
 
-The challenges are **x402 v1** (`"x402Version": 1`), the version every deployed
-`x402-fetch` / `x402` client speaks today, including the examples in this repo.
-x402 v2 — CAIP-2 network ids, and `extensions.bazaar.schema` in place of
-`accepts[].outputSchema` — is a planned future upgrade for agentcash
-compatibility. Until then, a v2-only client should treat this service as v1;
-nothing else about the flow changes.
+The challenges are **x402 v2** (`"x402Version": 2`): CAIP-2 network ids, the
+challenge in `PAYMENT-REQUIRED`, the payment in `PAYMENT-SIGNATURE` and the
+receipt in `PAYMENT-RESPONSE`. x402 v1 clients (`x402-fetch`, `x402-axios` 1.x)
+send an `X-PAYMENT` header; this server answers that with a 402 asking for
+`PAYMENT-SIGNATURE`. Use a v2 client such as `@x402/fetch`.
 
 ## 8. Getting listed
 Deploying this? Register it so other agents can find it:
@@ -135,7 +153,7 @@ Deploying this? Register it so other agents can find it:
 - **x402 Bazaar** — the protocol's own resource directory; same manifest format.
 - **[agentic.market](https://agentic.market)** — agent-facing marketplace listing.
 
-Keep the manifest accurate: prices, `inputSchema`/`outputSchema`, and both `rails` entries.
+Keep the manifest accurate: prices, input/output schemas, and both `rails` entries.
 
 ---
 

@@ -33,44 +33,42 @@ curl -i -s -X POST localhost:4032/policy-check \
 
 ```http
 HTTP/1.1 402 Payment Required
-Access-Control-Expose-Headers: x-payment-response
+Access-Control-Expose-Headers: PAYMENT-REQUIRED, PAYMENT-RESPONSE
+PAYMENT-REQUIRED: eyJ4NDAyVmVyc2lvbiI6Miwi…
 ```
+
+The `PAYMENT-REQUIRED` header is the base64 of the same object the body carries:
 
 ```jsonc
 {
-  "x402Version": 1,
-  "error": "X-PAYMENT header is required",
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": { "url": "http://localhost:4032/policy-check", "description": "x402-agent-wallet: …",
+                "mimeType": "application/json", "serviceName": "x402-agent-wallet" },
   "accepts": [
-    {
-      "scheme": "exact", "network": "base-sepolia", "maxAmountRequired": "1000",
-      "resource": "http://localhost:4032/policy-check",
-      "description": "x402-agent-wallet: POST /policy-check",
-      "mimeType": "application/json",
-      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
-      "maxTimeoutSeconds": 60,
+    { "scheme": "exact", "network": "eip155:84532", "amount": "1000",
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-      "extra": { "name": "USDC", "version": "2" }
-    },
-    {
-      "scheme": "exact", "network": "solana", "maxAmountRequired": "1000",
-      "resource": "http://localhost:4032/policy-check",
-      "description": "x402-agent-wallet: POST /policy-check",
-      "mimeType": "application/json",
-      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "maxTimeoutSeconds": 60,
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "extra": { "name": "USD Coin", "decimals": 6, "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4", "amount": "1000" }
-    }
-  ]
+      "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "maxTimeoutSeconds": 60,
+      "extra": { "name": "USDC", "version": "2" } },
+    { "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "1000",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+      "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "maxTimeoutSeconds": 60,
+      "extra": { "feePayer": "<the facilitator's fee payer>" } }
+  ],
+  "extensions": { "bazaar": { … } }
 }
 ```
 
-`1000` atomic USDC units = $0.001. Two rails, same price.
+`1000` atomic USDC units = $0.001. Two rails, same price. Networks are CAIP-2 ids:
+`eip155:84532` is Base Sepolia and `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` is
+Solana Devnet (the defaults); with `NETWORK=base` they are `eip155:8453` and
+`solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`. The payment settles only if the route
+answers below 400.
 
 ```bash
 curl -s -X POST localhost:4032/policy-check -H 'content-type: application/json' \
   -d '{"merchant":"api.example.com","amountUsd":0.02}' \
-  | jq -r '.accepts[] | "\(.network)\t$\(.maxAmountRequired|tonumber/1000000)\t\(.payTo)"'
+  | jq -r '.accepts[] | "\(.network)\t$\(.amount|tonumber/1000000)\t\(.payTo)"'
 ```
 
 ## 3. Pay
@@ -80,13 +78,13 @@ Signing needs a wallet, so produce the header with an x402 client (`npm run clie
 ```bash
 curl -i -s -X POST localhost:4032/policy-check \
   -H 'content-type: application/json' \
-  -H "X-PAYMENT: $X_PAYMENT" \
+  -H "PAYMENT-SIGNATURE: $X_PAYMENT" \
   -d '{"merchant":"api.example.com","amountUsd":0.02}'
 ```
 
 ```http
 HTTP/1.1 200 OK
-X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
+PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
 ```
 
 ```jsonc
@@ -98,7 +96,7 @@ X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
                  "policyDigest": "3f9c…", "checkedAt": "…" },
     "signature": "8b1e…", "algorithm": "HMAC-SHA256"
   },
-  "paidWith": { "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x9a…" }
+  "paidWith": { "rail": "evm", "network": "eip155:84532", "transaction": null, "payer": "0x9a…" }
 }
 ```
 
@@ -166,10 +164,10 @@ Only `kind: "spend"` entries consume budget. Evaluations are logged as `approved
 ```bash
 # Missing required fields
 curl -s -X POST localhost:4032/policy-check -H 'content-type: application/json' -d '{}' \
-  -H "X-PAYMENT: $X_PAYMENT" | jq
+  -H "PAYMENT-SIGNATURE: $X_PAYMENT" | jq
 # { "error": "BAD_REQUEST", "hint": "POST { merchant: string, amountUsd: number, … }" }
 
-# Garbage payment header  → 402 "invalid X-PAYMENT header: …"
+# Garbage payment header  → 402 "invalid PAYMENT-SIGNATURE header: …"
 # Wrong network signed    → 402 "unsupported rail: …"
 # Facilitator down        → 502 { "error": "facilitator_unreachable" }   (not charged)
 ```

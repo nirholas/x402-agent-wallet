@@ -70,10 +70,10 @@ true, resubmit with an `approvalRef` from a human sign-off.
 
 Paid routes follow the x402 protocol. An unpaid call returns HTTP 402 with an
 `accepts` array listing USDC on Base and USDC on Solana. Sign for one rail,
-retry with the base64 payload in the `X-PAYMENT` header, and the 200 body
-carries the result; the settlement receipt is in the `X-PAYMENT-RESPONSE`
-header. Clients: `x402-fetch` (EVM), `@three-ws/x402-payment-modal` (browser,
+retry with the base64 payload in the `PAYMENT-SIGNATURE` header, and the 200 body
+carries the result; the settlement receipt is in the `PAYMENT-RESPONSE`
+header. Clients: `@x402/fetch` with `@x402/evm` / `@x402/svm`, `@three-ws/x402-payment-modal` (browser,
 both rails), or any x402 client. The rail networks are chosen by `NETWORK`
-(EVM, `base-sepolia` by default) and `SOLANA_NETWORK` in `.env`; see
+(EVM, Base Sepolia by default; Solana follows it, Devnet by default) and `SOLANA_NETWORK` in `.env`; see
 `.env.example`. Settlement moves real USDC on the chosen network: show the user
 the recipient, amount and network and get an explicit yes before every paid call.

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { sign } from "./sign.js";
+import { toCaip2 } from "./x402.js";
 
 /**
  * PolicyEngine — the heart of x402-agent-wallet.
@@ -30,7 +31,11 @@ export interface WalletPolicy {
   allowedMerchants?: string[];
   /** Merchant hosts that may never be paid. */
   blockedMerchants?: string[];
-  /** Payment networks the agent may settle on. Default: any. */
+  /**
+   * Payment networks the agent may settle on, as CAIP-2 ids (`eip155:84532`,
+   * `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`, …) or the older names
+   * (`base-sepolia`, `solana-devnet`, …); both forms match each other. Default: any.
+   */
   allowedNetworks?: string[];
   /**
    * Payment rails the agent may use. Default: both. x402 offers USDC on Base
@@ -44,7 +49,16 @@ export interface WalletPolicy {
   perRailDailyUsd?: Partial<Record<"evm" | "solana", number>>;
 }
 
-/** `solana` / `solana-devnet` → `"solana"`; everything else → `"evm"`. */
+/** A network name or CAIP-2 id → CAIP-2 when known, otherwise the input unchanged. */
+export function normalizeNetwork(network: string): string {
+  try {
+    return toCaip2(network);
+  } catch {
+    return network;
+  }
+}
+
+/** `solana:…` / `solana` / `solana-devnet` → `"solana"`; everything else → `"evm"`. */
 export function railOf(network: string | undefined): "evm" | "solana" {
   return String(network ?? "").toLowerCase().startsWith("solana") ? "solana" : "evm";
 }
@@ -56,7 +70,7 @@ export interface SpendIntent {
   amountUsd: number;
   /** Resource URL or route being purchased. */
   resource?: string;
-  /** Settlement network (e.g. "base-sepolia" or "solana"). */
+  /** Settlement network: a CAIP-2 id (e.g. "eip155:84532") or a network name like "base-sepolia". */
   network?: string;
   /** Rail; derived from `network` when omitted. */
   rail?: "evm" | "solana";
@@ -148,7 +162,7 @@ export class PolicyEngine {
       return deny(`merchant ${merchant} is not on the allowlist`);
     }
     if (intent.network && p.allowedNetworks && p.allowedNetworks.length > 0 &&
-        !p.allowedNetworks.includes(intent.network)) {
+        !p.allowedNetworks.some((n) => normalizeNetwork(n) === normalizeNetwork(intent.network!))) {
       return deny(`network ${intent.network} is not allowed`);
     }
     if (!this.railAllowed(rail)) {

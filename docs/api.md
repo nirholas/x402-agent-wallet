@@ -23,23 +23,23 @@ Returns a fetch-shaped function that enforces the policy inside x402's payment-r
 
 | option | type | notes |
 |---|---|---|
-| `signer` | `Signer \| { evm, svm }` | One signer, or both rails. Use `createSigner()` from `x402-fetch`. |
+| `signer` | `ClientEvmSigner \| { evm?, svm? }` | An EVM signer (a viem account such as `privateKeyToAccount(key)`), or both rails (`svm`: a `@solana/kit` signer). |
 | `policy` | `WalletPolicy \| PolicyEngine` | Pass an engine to share a ledger across call sites. |
 | `onVerdict` | `(v: PolicyVerdict) => void` | Called for every decision, allowed or not. |
-| `rails` | `("evm" \| "solana")[]` | Rails this signer can sign for. Inferred from a `{ evm, svm }` signer. |
+| `rails` | `("evm" \| "solana")[]` | Rails this signer may sign for. Inferred from which signers are given. |
 
 Selection order: filter `accepts` down to rails the signer supports **and** `policy.allowedRails` permits → prefer `policy.preferRail` → evaluate → sign or throw.
 
 Throws `PolicyViolationError` (carries `.verdict`) when the policy says no, and `NoUsableRailError` (carries `.offered`) when the merchant offers nothing this wallet may pay on. In both cases **nothing was signed**.
 
-On a successful 200 with an `X-PAYMENT-RESPONSE` header, the spend is recorded automatically.
+On a 200 with a successful `PAYMENT-RESPONSE` header, the spend (the chosen requirement's `amount`) is recorded automatically.
 
 ### `WalletPolicy`
 
 | field | type | default | meaning |
 |---|---|---|---|
 | `dailyBudgetUsd` | number | required | Total per UTC day |
-| `perRequestMaxUsd` | number | required | Hard ceiling on one payment; also caps what x402-fetch may sign |
+| `perRequestMaxUsd` | number | required | Hard ceiling on one payment; `wrapPayerFetch` also refuses to sign a requirement whose `amount` exceeds it |
 | `approvalThresholdUsd` | number | — | At/above this, an `approvalRef` is required |
 | `perMerchantDailyUsd` | `Record<host, number>` | — | Per-merchant daily caps |
 | `perRailDailyUsd` | `{ evm?, solana? }` | — | Per-rail daily caps |
@@ -78,7 +78,7 @@ interface SpendIntent {
   merchant: string;        // host or URL
   amountUsd: number;
   resource?: string;
-  network?: string;        // base-sepolia | base | solana | solana-devnet
+  network?: string;        // CAIP-2 (eip155:84532, solana:EtWT…) or base-sepolia | base | solana | solana-devnet
   rail?: "evm" | "solana"; // derived from network when omitted
   approvalRef?: string;
 }
@@ -114,11 +114,11 @@ Checks run in that order, so the first structural objection wins over a budget o
 
 ### `paywall(routePrices, { service, baseUrl? })`
 
-The dual-rail x402 middleware the daemon runs on, exported for reuse. `{ "POST /policy-check": "$0.001" }`; paths support `:param`, `*`, `**`. Routes absent from the map are free. Emits a 402 with one `accepts` entry per rail, verifies and settles through that rail's facilitator, sets `X-PAYMENT-RESPONSE`, then `next()`.
+The dual-rail x402 middleware the daemon runs on, exported for reuse. `{ "POST /policy-check": "$0.001" }`; paths support `:param`, `*`, `**`. Routes absent from the map are free. Emits a 402 with one `accepts` entry per rail, verifies and settles through that rail's facilitator, sets `PAYMENT-RESPONSE`, then `next()`.
 
 ### `paymentReceipt(res)`
 
-`{ success, rail, network, transaction, payer, amount, asset, resource }` for the current request, or `null` on free routes.
+`{ success, rail, network, transaction, payer, amount, asset, resource }` for the current request (`network` CAIP-2, `amount` in USDC atomic units; `transaction` is `null` inside the handler because the payment settles after it answers below 400), or `null` on free routes. The `PAYMENT-RESPONSE` header carries the facilitator's `SettleResponse` (`success`, `transaction`, `network`, `payer`).
 
 ### Signing
 
@@ -150,7 +150,7 @@ Body: `SpendIntent` (`merchant` and `amountUsd` required).
                  "policyDigest": "3f9c…", "checkedAt": "…" },
     "signature": "8b1e…", "algorithm": "HMAC-SHA256"
   },
-  "paidWith": { "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x9a…" }
+  "paidWith": { "rail": "evm", "network": "eip155:84532", "transaction": null, "payer": "0x9a…" }
 }
 ```
 
@@ -166,7 +166,7 @@ Body `{ merchant, amountUsd, resource?, network?, verdictId? }` → `{ entry, sp
 { "policy": { … }, "policyDigest": "3f9c…", "spentTodayUsd": 0.06,
   "spentTodayByRail": { "evm": 0.04, "solana": 0.02 },
   "entries": [ { "id": "entry_…", "kind": "spend", "merchant": "api.example.com",
-                 "amountUsd": 0.02, "network": "base-sepolia", "rail": "evm",
+                 "amountUsd": 0.02, "network": "eip155:84532", "rail": "evm",
                  "verdictId": "verdict_…", "at": "…" } ] }
 ```
 

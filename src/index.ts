@@ -10,12 +10,13 @@
  *
  * ```ts
  * import { wrapPayerFetch } from "x402-agent-wallet";
- * import { createSigner } from "x402-fetch";
+ * import { privateKeyToAccount } from "viem/accounts";
+ * import { createKeyPairSignerFromBytes } from "@solana/kit";
  *
  * const payFetch = wrapPayerFetch(fetch, {
  *   signer: {
- *     evm: await createSigner("base-sepolia", process.env.EVM_KEY!),
- *     svm: await createSigner("solana", process.env.SOLANA_KEY!),
+ *     evm: privateKeyToAccount(process.env.EVM_KEY as `0x${string}`),
+ *     svm: await createKeyPairSignerFromBytes(solanaSecretKeyBytes),
  *   },
  *   policy: {
  *     dailyBudgetUsd: 1,
@@ -40,6 +41,7 @@ export {
   validatePolicy,
   normalizeMerchant,
   railOf,
+  normalizeNetwork,
   type WalletPolicy,
   type SpendIntent,
   type PolicyVerdict,
@@ -51,6 +53,7 @@ export {
   wrapPayerFetch,
   PolicyViolationError,
   NoUsableRailError,
+  type PayerSigners,
   type WrapPayerFetchOptions,
 } from "./wrap.js";
 
@@ -65,6 +68,7 @@ export {
   DEFAULT_SOLANA_PAY_TO,
   type PaymentReceipt,
   type PaywallOptions,
+  type PricedRoute,
   type RailInfo,
   type RoutePrices,
   type RouteSchema,

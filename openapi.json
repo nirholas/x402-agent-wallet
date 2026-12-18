@@ -13,7 +13,7 @@
       "email": "nichxbt@gmail.com",
       "url": "https://github.com/nirholas/x402-agent-wallet"
     },
-    "x-guidance": "Wallet policy daemon for agents — budgets, per-merchant caps, approval thresholds, signed policy verdicts. Every paid route answers an unpaid request with HTTP 402 and a list of accepted payments (USDC on Base or Solana — pick either), then returns the purchased artifact in the body of the same request once you retry with an X-PAYMENT header. Payment and delivery happen in one round trip; nothing is promised for later. POST /policy-check ($0.001) returns signed verdict {allowed, reason, remainingBudget} GET /ledger (free (auth)) returns spend history"
+    "x-guidance": "Wallet policy daemon for agents — budgets, per-merchant caps, approval thresholds, signed policy verdicts. Every paid route answers an unpaid request with HTTP 402 and a list of accepted payments (USDC on Base or Solana — pick either), then returns the purchased artifact in the body of the same request once you retry with a PAYMENT-SIGNATURE header. Payment and delivery happen in one round trip; nothing is promised for later. POST /policy-check ($0.001) returns signed verdict {allowed, reason, remainingBudget} GET /ledger (free (auth)) returns spend history"
   },
   "servers": [
     {
@@ -77,8 +77,11 @@
           "200": {
             "description": "Signed verdict",
             "headers": {
-              "X-PAYMENT-RESPONSE": {
-                "$ref": "#/components/headers/XPaymentResponse"
+              "PAYMENT-RESPONSE": {
+                "description": "Base64 JSON x402 v2 SettleResponse (success, transaction, network, payer).",
+                "schema": {
+                  "type": "string"
+                }
               }
             },
             "content": {
@@ -408,36 +411,31 @@
         "name": "X-Admin-Key"
       }
     },
-    "headers": {
-      "XPaymentResponse": {
-        "description": "Base64 JSON settlement receipt: { success, rail, network, transaction, payer, amount, asset, resource }",
-        "schema": {
-          "type": "string"
-        }
-      }
-    },
     "responses": {
       "PaymentRequired": {
-        "description": "Payment required. `accepts` lists both rails — pick one, sign it, retry with `X-PAYMENT`.",
+        "description": "Payment required. `accepts` lists both rails — pick one, sign it, retry with `PAYMENT-SIGNATURE`.",
         "content": {
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/PaymentRequiredBody"
             },
             "example": {
-              "x402Version": 1,
-              "error": "X-PAYMENT header is required",
+              "x402Version": 2,
+              "error": "PAYMENT-SIGNATURE header is required",
+              "resource": {
+                "url": "http://localhost:4032/policy-check",
+                "description": "x402-agent-wallet: POST /policy-check",
+                "mimeType": "application/json",
+                "serviceName": "x402-agent-wallet"
+              },
               "accepts": [
                 {
                   "scheme": "exact",
-                  "network": "base-sepolia",
-                  "maxAmountRequired": "1000",
-                  "resource": "http://localhost:4032/policy-check",
-                  "description": "x402-agent-wallet: POST /policy-check",
-                  "mimeType": "application/json",
+                  "network": "eip155:84532",
+                  "amount": "1000",
+                  "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
                   "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
                   "maxTimeoutSeconds": 60,
-                  "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
                   "extra": {
                     "name": "USDC",
                     "version": "2"
@@ -445,22 +443,24 @@
                 },
                 {
                   "scheme": "exact",
-                  "network": "solana",
-                  "maxAmountRequired": "1000",
-                  "resource": "http://localhost:4032/policy-check",
-                  "description": "x402-agent-wallet: POST /policy-check",
-                  "mimeType": "application/json",
+                  "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+                  "amount": "1000",
+                  "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
                   "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
                   "maxTimeoutSeconds": 60,
-                  "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
                   "extra": {
-                    "name": "USD Coin",
-                    "decimals": 6,
-                    "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4",
-                    "amount": "1000"
+                    "feePayer": "<the facilitator's fee payer>"
                   }
                 }
               ]
+            }
+          }
+        },
+        "headers": {
+          "PAYMENT-REQUIRED": {
+            "description": "Base64 JSON x402 v2 PaymentRequired (same object as the body).",
+            "schema": {
+              "type": "string"
             }
           }
         }
@@ -509,54 +509,48 @@
     "schemas": {
       "PaymentRequirements": {
         "type": "object",
+        "description": "One accepted payment option (x402 v2 PaymentRequirements).",
         "required": [
           "scheme",
           "network",
-          "maxAmountRequired",
-          "resource",
+          "amount",
+          "asset",
           "payTo",
-          "asset"
+          "maxTimeoutSeconds"
         ],
         "properties": {
           "scheme": {
             "type": "string",
-            "const": "exact"
+            "enum": [
+              "exact"
+            ]
           },
           "network": {
             "type": "string",
+            "description": "CAIP-2 network id: eip155:8453 (Base), eip155:84532 (Base Sepolia), solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp (Solana), solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1 (Solana Devnet).",
             "examples": [
-              "base-sepolia",
-              "base",
-              "solana",
-              "solana-devnet"
+              "eip155:84532",
+              "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
             ]
           },
-          "maxAmountRequired": {
+          "amount": {
             "type": "string",
-            "description": "USDC atomic units (6 decimals)"
+            "description": "Price in USDC atomic units (6 decimals): \"10000\" = $0.01."
           },
-          "resource": {
+          "asset": {
             "type": "string",
-            "format": "uri"
-          },
-          "description": {
-            "type": "string"
-          },
-          "mimeType": {
-            "type": "string"
+            "description": "USDC contract address (EVM) or SPL mint (Solana)."
           },
           "payTo": {
-            "type": "string"
+            "type": "string",
+            "description": "Receive address (0x… for EVM, base58 for Solana)."
           },
           "maxTimeoutSeconds": {
             "type": "integer"
           },
-          "asset": {
-            "type": "string"
-          },
           "extra": {
             "type": "object",
-            "additionalProperties": true
+            "description": "EVM: EIP-712 domain (`name`, `version`). Solana: `feePayer`, the facilitator account that pays the SOL network fee."
           }
         }
       },
@@ -564,15 +558,19 @@
         "type": "object",
         "required": [
           "x402Version",
+          "resource",
           "accepts"
         ],
         "properties": {
           "x402Version": {
             "type": "integer",
-            "const": 1
+            "const": 2
           },
           "error": {
             "type": "string"
+          },
+          "resource": {
+            "$ref": "#/components/schemas/ResourceInfo"
           },
           "accepts": {
             "type": "array",
@@ -580,8 +578,13 @@
               "$ref": "#/components/schemas/PaymentRequirements"
             },
             "minItems": 1
+          },
+          "extensions": {
+            "type": "object",
+            "description": "x402 extensions, e.g. `bazaar` discovery info (how to call the route and what it returns)."
           }
-        }
+        },
+        "description": "x402 v2 PaymentRequired. Sent base64-encoded in the PAYMENT-REQUIRED header and as the JSON body."
       },
       "PaymentReceipt": {
         "type": "object",
@@ -627,7 +630,8 @@
             ]
           },
           "network": {
-            "type": "string"
+            "type": "string",
+            "description": "CAIP-2 network id, e.g. eip155:84532 (Base Sepolia) or solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1 (Solana Devnet)."
           },
           "payTo": {
             "type": "string"
@@ -855,6 +859,27 @@
             "type": "string"
           },
           "hint": {
+            "type": "string"
+          }
+        }
+      },
+      "ResourceInfo": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "description": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          },
+          "serviceName": {
             "type": "string"
           }
         }

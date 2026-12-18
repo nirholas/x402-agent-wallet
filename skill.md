@@ -25,7 +25,7 @@ Evaluate a proposed spend.
 | `merchant` | string | yes | Merchant host or full URL (normalised to a host) |
 | `amountUsd` | number | yes | Proposed spend in USD |
 | `resource` | string | no | Resource URL being purchased |
-| `network` | string | no | `base-sepolia` \| `base` \| `solana` \| `solana-devnet` |
+| `network` | string | no | A CAIP-2 id (`eip155:84532`, `eip155:8453`, `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`, …) or a name (`base-sepolia`, `base`, `solana`, `solana-devnet`); both match a policy's `allowedNetworks` |
 | `rail` | `"evm"` \| `"solana"` | no | Derived from `network` when omitted |
 | `approvalRef` | string | no | Supervisor sign-off id, required above `approvalThresholdUsd` |
 
@@ -47,7 +47,7 @@ Evaluate a proposed spend.
     "signature": "8b1e…",
     "algorithm": "HMAC-SHA256"
   },
-  "paidWith": { "rail": "evm", "network": "base-sepolia", "transaction": "0x…", "payer": "0x9a…" }
+  "paidWith": { "rail": "evm", "network": "eip155:84532", "transaction": null, "payer": "0x9a…" }
 }
 ```
 
@@ -95,13 +95,14 @@ Body `{ payload, signature }` → `{ valid: true|false }`. Verifies a verdict.
 
 ## Payment
 
-- Protocol: **x402**, `scheme: "exact"`, `x402Version: 1`.
+- Protocol: **x402**, `scheme: "exact"`, `x402Version: 2`.
 - Asset: **USDC** (6 decimals) on both rails.
 - Rails in every 402 `accepts` array:
-  - `network: "base-sepolia"` (or `base`), payTo `0x40252CFDF8B20Ed757D61ff157719F33Ec332402`, facilitator `https://x402.org/facilitator`.
-  - `network: "solana"` (or `solana-devnet`), payTo `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`, facilitator `https://facilitator.payai.network`. `extra.feePayer` sponsors the SOL fee, so you need only USDC.
-- Pay with `x402-fetch`, `@three-ws/x402-payment-modal`, or any x402 client.
-- The 200 carries `X-PAYMENT-RESPONSE` (base64 JSON) with rail, network, transaction and payer.
+  - Base: `network: "eip155:84532"` (Base Sepolia, the default) or `eip155:8453` (Base mainnet), payTo `0x40252CFDF8B20Ed757D61ff157719F33Ec332402`.
+  - Solana: `network: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"` (Solana Devnet, the default) or `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` (mainnet), payTo `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`. `extra.feePayer` is the facilitator's fee payer and covers the SOL fee, so you need only USDC.
+- One facilitator settles both rails: `https://x402.org/facilitator` on testnets, `https://facilitator.payai.network` on mainnet, unless the operator sets `FACILITATOR_URL`.
+- The challenge is in the `PAYMENT-REQUIRED` header (base64 JSON, same object as the body). Pay with `@x402/fetch` + `@x402/evm` / `@x402/svm`, `@three-ws/x402-payment-modal`, or any x402 v2 client; send the payment in `PAYMENT-SIGNATURE`.
+- The payment settles only if the route answers below 400. The 200 carries `PAYMENT-RESPONSE` (base64 JSON) with `success`, `transaction`, `network` and `payer`; the body's `paidWith.transaction` is `null` because settlement happens after the body is written.
 
 ## Using the library instead
 
@@ -122,8 +123,8 @@ await payFetch("https://api.example.com/paid");   // throws PolicyViolationError
 
 | status | body `error` | meaning |
 |---|---|---|
-| 402 | `X-PAYMENT header is required` | Unpaid. Read `accepts`, pay, retry. |
-| 402 | `invalid X-PAYMENT header: …` | Malformed base64/JSON payload. |
+| 402 | `PAYMENT-SIGNATURE header is required` | Unpaid. Read `accepts`, pay, retry. |
+| 402 | `invalid PAYMENT-SIGNATURE header: …` | Malformed base64/JSON payload. |
 | 402 | `unsupported rail: …` | You signed for a network this endpoint does not accept. |
 | 402 | `payment rejected: …` / `settlement failed: …` | Facilitator refused or could not settle. Not charged. |
 | 400 | `BAD_REQUEST` | `/policy-check` or `/record-spend` with a missing or non-string `merchant` or a non-finite or negative `amountUsd` (`/policy-check` also rejects a bad `rail`, `network`, `resource` or `approvalRef`), or `/verify` without `payload` + `signature`. On `/policy-check` this is answered before the payment is verified, so you are not charged. |

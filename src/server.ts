@@ -1,10 +1,19 @@
 import "dotenv/config";
 import express from "express";
 import { readFileSync, existsSync } from "node:fs";
-import { activeRails, mountSolanaCheckout, paymentReceipt, paywall, usingSuiteDefaultPayTo } from "./payments.js";
+import {
+  activeRails,
+  facilitatorUrl,
+  mountSolanaCheckout,
+  paymentReceipt,
+  paywall,
+  usingSuiteDefaultPayTo,
+  type RoutePrices,
+} from "./payments.js";
 import { PolicyEngine, railOf, type SpendIntent, type WalletPolicy } from "./policy.js";
 import { signed, verify } from "./sign.js";
 import { ROUTE_SCHEMAS } from "./schemas.js";
+import { liveManifest } from "./x402.js";
 
 /**
  * x402-agent-wallet daemon.
@@ -35,12 +44,16 @@ const engine = new PolicyEngine(policy, { ledgerFile: process.env.LEDGER_FILE ||
 const app = express();
 app.use(express.json());
 
-const PRICES: Record<string, string> = {
+// The paywall's default flow: verify, run the handler, settle only if it
+// answered below 400. The verdict does not depend on this payment's own
+// transaction hash (the body's `paidWith.transaction` is null; the hash is in
+// the PAYMENT-RESPONSE header), so nothing here needs to settle first.
+const PRICES: RoutePrices = {
   "POST /policy-check": "$0.001",
 };
 
 // `schemas` publishes each paid route's request/response contract inside the 402
-// challenge (`accepts[].outputSchema`), so an agent that hits the paywall knows
+// challenge (the x402 v2 Bazaar extension, `extensions.bazaar`), so an agent that hits the paywall knows
 // how to call the route and what it will get back without reading the OpenAPI
 // document first. Generated from openapi.json — see src/schemas.ts.
 const POLICY_CHECK_HINT =
@@ -59,7 +72,7 @@ function policyCheckProblem(body: Partial<Record<keyof SpendIntent, unknown>>): 
   return null;
 }
 
-// Validation runs before the payment is settled: a body that cannot be
+// Validation runs before the payment is even verified: a body that cannot be
 // evaluated is a 400 and costs the caller nothing.
 app.use(
   paywall(PRICES, {
@@ -149,8 +162,27 @@ app.post("/verify", (req, res) => {
   res.json({ valid: verify(payload, signature) });
 });
 
-app.get("/.well-known/x402", (_req, res) => {
-  res.type("application/json").send(readFileSync("public/.well-known/x402", "utf8"));
+// Discovery manifest with the live rails (networks, payTo, facilitator), so it
+// never advertises a network or address this process would not accept.
+const manifest = JSON.parse(readFileSync("public/.well-known/x402", "utf8")) as Record<string, unknown>;
+app.get("/.well-known/x402", async (_req, res) => {
+  const doc = await liveManifest(manifest);
+  if (Array.isArray(manifest.rails)) {
+    const live = (doc.payment as { rails: { rail: string; network: string; label: string; payTo: string }[] }).rails;
+    const accepts = ((doc.resources as { accepts?: { network: string; asset: string }[] }[] | undefined)?.find(
+      (r) => r.accepts?.length,
+    )?.accepts ?? []) as { network: string; asset: string }[];
+    doc.rails = live.map((r) => ({
+      rail: r.rail,
+      network: r.network,
+      label: r.label,
+      asset: "USDC",
+      assetAddress: accepts.find((a) => a.network === r.network)?.asset,
+      payTo: r.payTo,
+      facilitator: facilitatorUrl(),
+    }));
+  }
+  res.type("application/json").send(JSON.stringify(doc, null, 2));
 });
 
 app.get("/health", (_req, res) => {
@@ -165,8 +197,9 @@ app.listen(port, () => {
   console.log(`\nx402-agent-wallet daemon on http://localhost:${port}`);
   console.log("\nPayment rails (client picks one):");
   for (const rail of activeRails()) {
-    console.log(`  ${rail.rail.padEnd(7)} ${rail.network.padEnd(14)} USDC → ${rail.payTo}`);
+    console.log(`  ${rail.rail.padEnd(7)} ${rail.network.padEnd(40)} USDC → ${rail.payTo}`);
   }
+  console.log(`  facilitator: ${facilitatorUrl()}`);
   if (usingSuiteDefaultPayTo()) {
     console.log("  note: using suite default payTo — set PAY_TO_ADDRESS / SOLANA_PAY_TO_ADDRESS to receive funds yourself");
   }

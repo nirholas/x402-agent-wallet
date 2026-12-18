@@ -28,7 +28,7 @@ Node `^22.20.0 || >=24.5.0`. The `.env.example` ships with working defaults on b
   "perRailDailyUsd": { "evm": 0.75, "solana": 0.75 },
   "allowedMerchants": [],             // non-empty ⇒ allowlist only
   "blockedMerchants": ["evil.example"],
-  "allowedNetworks": ["base-sepolia", "base", "solana", "solana-devnet"],
+  "allowedNetworks": ["eip155:84532", "eip155:8453", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"],
   "allowedRails": ["evm", "solana"],
   "preferRail": "evm"
 }
@@ -49,8 +49,9 @@ npm run dev
 x402-agent-wallet daemon on http://localhost:4032
 
 Payment rails (client picks one):
-  evm     base-sepolia   USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
-  solana  solana         USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
+  evm     eip155:84532                             USDC → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
+  solana  solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1  USDC → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
+  facilitator: https://x402.org/facilitator
 
 Policy: config/policy.json
   daily budget      $1
@@ -78,14 +79,14 @@ curl -s -X POST localhost:4032/policy-check \
 
 ```jsonc
 [
-  { "scheme": "exact", "network": "base-sepolia", "maxAmountRequired": "1000",
+  { "scheme": "exact", "network": "eip155:84532", "amount": "1000",
     "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "…": "…" },
-  { "scheme": "exact", "network": "solana", "maxAmountRequired": "1000",
+  { "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "1000",
     "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "…": "…" }
 ]
 ```
 
-`1000` atomic units = $0.001. Two entries, one per rail.
+`1000` atomic units = $0.001. Two entries, one per rail, with CAIP-2 networks (Base Sepolia and Solana Devnet by default). The same object arrives base64-encoded in the `PAYMENT-REQUIRED` header (x402 v2).
 
 ## 6. Pay for a verdict
 
@@ -160,12 +161,14 @@ That gap — check here, spend there, remember to report back — is exactly why
 
 ```ts
 import { wrapPayerFetch, PolicyViolationError } from "x402-agent-wallet";
-import { createSigner } from "x402-fetch";
+import { privateKeyToAccount } from "viem/accounts";
+import { createKeyPairSignerFromBytes } from "@solana/kit";
+import { base58 } from "@scure/base";
 
 const payFetch = wrapPayerFetch(fetch, {
   signer: {
-    evm: await createSigner("base-sepolia", process.env.EVM_KEY!),
-    svm: await createSigner("solana", process.env.SOLANA_KEY!),
+    evm: privateKeyToAccount(process.env.EVM_KEY as `0x${string}`),
+    svm: await createKeyPairSignerFromBytes(base58.decode(process.env.SOLANA_KEY!)),
   },
   policy: {
     dailyBudgetUsd: 1,
@@ -190,10 +193,10 @@ try {
 Three things this buys you over the daemon:
 
 1. **The check is before the signature.** A blocked payment never settles, so there is nothing to refund and no on-chain trace.
-2. **The ledger updates itself.** A settled payment is recorded when `X-PAYMENT-RESPONSE` comes back on the 200 — no reporting step to forget.
+2. **The ledger updates itself.** A settled payment is recorded when `PAYMENT-RESPONSE` comes back on the 200 — no reporting step to forget.
 3. **It costs nothing per call.**
 
-The policy is evaluated against the merchant's advertised price (`maxAmountRequired` in the 402), which is the only amount that can actually be signed — not whatever number your code had in mind.
+The policy is evaluated against the merchant's advertised price (`amount` in the 402), which is the only amount that can actually be signed — not whatever number your code had in mind.
 
 ## 10. Rails in practice
 
@@ -212,10 +215,7 @@ If you pass a single signer rather than `{ evm, svm }`, only that rail is select
 ## 11. Going to production
 
 ```bash
-NETWORK=base
-SOLANA_NETWORK=mainnet-beta
-FACILITATOR_URL=https://facilitator.payai.network
-SOLANA_FACILITATOR_URL=https://facilitator.payai.network
+NETWORK=base          # Solana follows: mainnet. Facilitator defaults to https://facilitator.payai.network
 PAY_TO_ADDRESS=0xYourRealWallet
 SOLANA_PAY_TO_ADDRESS=YourRealSolanaWallet
 ADMIN_KEY=$(openssl rand -hex 32)

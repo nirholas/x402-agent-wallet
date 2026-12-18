@@ -6,11 +6,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { decodePaymentRequiredHeader } from "@x402/core/http";
 
 /**
  * A paid /policy-check the handler would refuse with a 400 must never reach the
  * facilitator's /settle. The daemon runs as a child process against a local
- * facilitator that approves every payment and counts settlements.
+ * x402 v2 facilitator that approves every payment and counts settlements.
  */
 
 let facilitator: Server;
@@ -20,24 +21,20 @@ let settled = 0;
 let scratch = "";
 
 const PAYER = "0x1111111111111111111111111111111111111111";
-const PAYMENT = Buffer.from(
-  JSON.stringify({
-    x402Version: 1,
-    scheme: "exact",
-    network: "base-sepolia",
-    payload: {
-      signature: `0x${"11".repeat(65)}`,
-      authorization: {
-        from: PAYER,
-        to: "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
-        value: "1000",
-        validAfter: "0",
-        validBefore: "99999999999",
-        nonce: `0x${"22".repeat(32)}`,
-      },
-    },
-  }),
-).toString("base64");
+const SOLANA_FEE_PAYER = "CKPKJWNdJEqa81x7CkZ14BVPiY6y16Sxs7owznqtWYp5";
+/** Built in `before` from the daemon's own 402: x402 v2 echoes the accepted requirement. */
+let PAYMENT = "";
+const PAYLOAD = {
+  signature: `0x${"11".repeat(65)}`,
+  authorization: {
+    from: PAYER,
+    to: "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
+    value: "1000",
+    validAfter: "0",
+    validBefore: "99999999999",
+    nonce: `0x${"22".repeat(32)}`,
+  },
+};
 
 before(async () => {
   scratch = mkdtempSync(join(tmpdir(), "x402-agent-wallet-test-"));
@@ -45,12 +42,28 @@ before(async () => {
     req.resume();
     req.on("end", () => {
       res.setHeader("content-type", "application/json");
-      if (req.url?.endsWith("/verify")) {
+      if (req.url?.endsWith("/supported")) {
+        res.end(
+          JSON.stringify({
+            kinds: [
+              { x402Version: 2, scheme: "exact", network: "eip155:84532" },
+              {
+                x402Version: 2,
+                scheme: "exact",
+                network: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+                extra: { feePayer: SOLANA_FEE_PAYER },
+              },
+            ],
+            extensions: [],
+            signers: {},
+          }),
+        );
+      } else if (req.url?.endsWith("/verify")) {
         res.end(JSON.stringify({ isValid: true, payer: PAYER }));
       } else if (req.url?.endsWith("/settle")) {
         settled++;
         res.end(
-          JSON.stringify({ success: true, network: "base-sepolia", transaction: `0x${"33".repeat(32)}`, payer: PAYER }),
+          JSON.stringify({ success: true, network: "eip155:84532", transaction: `0x${"33".repeat(32)}`, payer: PAYER }),
         );
       } else {
         res.statusCode = 404;
@@ -68,22 +81,30 @@ before(async () => {
       ...process.env,
       PORT: String(port),
       FACILITATOR_URL: facilitatorUrl,
-      SOLANA_FACILITATOR_URL: facilitatorUrl,
       NETWORK: "base-sepolia",
       PAY_TO_ADDRESS: "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
       LEDGER_FILE: join(scratch, "ledger.json"),
     },
     stdio: "ignore",
   });
-  for (let i = 0; i < 120; i++) {
+  let up = false;
+  for (let i = 0; i < 120 && !up; i++) {
     try {
-      if ((await fetch(`${base}/health`)).ok) return;
+      up = (await fetch(`${base}/health`)).ok;
     } catch {
       // server not listening yet
     }
-    await new Promise((r) => setTimeout(r, 500));
+    if (!up) await new Promise((r) => setTimeout(r, 500));
   }
-  throw new Error("server did not start");
+  if (!up) throw new Error("server did not start");
+
+  const challenge = await fetch(`${base}/policy-check`, { method: "POST" });
+  const required = decodePaymentRequiredHeader(challenge.headers.get("PAYMENT-REQUIRED") ?? "");
+  const accepted = required.accepts.find((a) => a.network === "eip155:84532");
+  assert.ok(accepted, "the 402 offers Base Sepolia");
+  PAYMENT = Buffer.from(
+    JSON.stringify({ x402Version: 2, resource: required.resource, accepted, payload: PAYLOAD }),
+  ).toString("base64");
 });
 
 after(async () => {
@@ -96,7 +117,7 @@ async function paidCheck(body: unknown) {
   settled = 0;
   const res = await fetch(`${base}/policy-check`, {
     method: "POST",
-    headers: { "x-payment": PAYMENT, "content-type": "application/json" },
+    headers: { "payment-signature": PAYMENT, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   return { status: res.status, body: (await res.json()) as Record<string, any> };
@@ -105,6 +126,20 @@ async function paidCheck(body: unknown) {
 test("an unpaid /policy-check with no body still gets the 402 challenge", async () => {
   const res = await fetch(`${base}/policy-check`, { method: "POST" });
   assert.equal(res.status, 402);
+  const required = decodePaymentRequiredHeader(res.headers.get("PAYMENT-REQUIRED") ?? "");
+  assert.equal(required.x402Version, 2);
+});
+
+test("an x402 v1 X-PAYMENT header gets a 402 asking for PAYMENT-SIGNATURE, and nothing settles", async () => {
+  settled = 0;
+  const res = await fetch(`${base}/policy-check`, {
+    method: "POST",
+    headers: { "x-payment": "e30=", "content-type": "application/json" },
+    body: JSON.stringify({ merchant: "api.example.com", amountUsd: 0.01 }),
+  });
+  assert.equal(res.status, 402);
+  assert.match(((await res.json()) as { error: string }).error, /PAYMENT-SIGNATURE/);
+  assert.equal(settled, 0);
 });
 
 const bad: Array<[string, unknown]> = [

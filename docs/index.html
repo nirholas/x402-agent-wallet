@@ -140,16 +140,18 @@
 
   <h2>The problem</h2>
   <p>Give an agent a funded wallet and an x402 client and it can spend money in a loop, at machine speed, with no human in the path. The failure modes are not exotic: a retry storm on a $0.05 endpoint, a prompt-injected merchant, a pricing bug that turns $0.001 into $1.00.</p>
-  <p><code>maxValue</code> in <code>x402-fetch</code> caps a <em>single</em> payment. That is not a budget. This is the budget - plus the caps, the allowlists, the approval threshold, and a signed record of every decision.</p>
+  <p>The x402 client's per-payment spend cap limits a <em>single</em> payment. That is not a budget. This is the budget - plus the caps, the allowlists, the approval threshold, and a signed record of every decision.</p>
 
   <h2>Enforce it client-side</h2>
   <pre><code>import { wrapPayerFetch, PolicyViolationError } from "x402-agent-wallet";
-import { createSigner } from "x402-fetch";
+import { privateKeyToAccount } from "viem/accounts";
+import { createKeyPairSignerFromBytes } from "@solana/kit";
+import { base58 } from "@scure/base";
 
 const payFetch = wrapPayerFetch(fetch, {
   signer: {
-    evm: await createSigner("base-sepolia", process.env.EVM_KEY!),
-    svm: await createSigner("solana", process.env.SOLANA_KEY!),
+    evm: privateKeyToAccount(process.env.EVM_KEY as `0x${string}`),
+    svm: await createKeyPairSignerFromBytes(base58.decode(process.env.SOLANA_KEY!)),
   },
   policy: {
     dailyBudgetUsd: 1,
@@ -207,8 +209,8 @@ await payFetch("https://api.example.com/paid");   // PolicyViolationError if blo
   <table>
     <thead><tr><th>Rail</th><th>Network</th><th>payTo</th><th>Facilitator</th></tr></thead>
     <tbody>
-      <tr><td>EVM</td><td><code>base-sepolia</code> / <code>base</code></td><td><code>0x40252CFDF8B20Ed757D61ff157719F33Ec332402</code></td><td>x402.org</td></tr>
-      <tr><td>Solana</td><td><code>solana</code> / <code>solana-devnet</code></td><td><code>WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW</code></td><td>PayAI</td></tr>
+      <tr><td>EVM</td><td>Base Sepolia <code>eip155:84532</code> / Base <code>eip155:8453</code></td><td><code>0x40252CFDF8B20Ed757D61ff157719F33Ec332402</code></td><td rowspan="2">x402.org on testnets, PayAI on mainnet</td></tr>
+      <tr><td>Solana</td><td>Devnet <code>solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1</code> / mainnet <code>solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp</code></td><td><code>WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW</code></td></tr>
     </tbody>
   </table>
   <p><code>allowedRails</code> gates which chains the agent may touch, <code>perRailDailyUsd</code> caps each independently, <code>preferRail</code> picks when both are offered, and the ledger reports <code>spentTodayByRail</code>. On Solana the facilitator sponsors the network fee, so the agent needs only USDC - no SOL.</p>

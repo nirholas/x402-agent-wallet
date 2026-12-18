@@ -12,12 +12,14 @@ Requires Node `^22.20.0 || >=24.5.0`. Licensed Apache-2.0. Part of the [x402 Sui
 
 ```ts
 import { wrapPayerFetch, PolicyViolationError } from "@nirholas/x402-agent-wallet";
-import { createSigner } from "x402-fetch";
+import { privateKeyToAccount } from "viem/accounts";
+import { createKeyPairSignerFromBytes } from "@solana/kit";
+import { base58 } from "@scure/base";
 
 const payFetch = wrapPayerFetch(fetch, {
   signer: {
-    evm: await createSigner("base-sepolia", process.env.EVM_KEY!),
-    svm: await createSigner("solana", process.env.SOLANA_KEY!),
+    evm: privateKeyToAccount(process.env.EVM_KEY as `0x${string}`),
+    svm: await createKeyPairSignerFromBytes(base58.decode(process.env.SOLANA_KEY!)),
   },
   policy: {
     dailyBudgetUsd: 1,
@@ -38,7 +40,7 @@ try {
 }
 ```
 
-The check runs while the payment requirement is being chosen, so a blocked payment is never signed and nothing reaches a chain. The merchant is the host you called (`URL.host`, port included), not anything the merchant writes in its 402 body. A settled payment is recorded in the engine's ledger when the 200 carries `X-PAYMENT-RESPONSE`.
+The check runs after the payment requirement is chosen and before it is signed (in the `@x402/fetch` client's `onBeforePaymentCreation` hook, against the requirement's `amount`), so a blocked payment is never signed and nothing reaches a chain. The merchant is the host you called (`URL.host`, port included), not anything the merchant writes in its 402 body. A settled payment is recorded in the engine's ledger when the 200 carries `PAYMENT-RESPONSE`.
 
 ```
 fetch -> 402 -> choose rail -> policy check -> sign and retry -> 200
@@ -72,7 +74,7 @@ The same policy also runs as a daemon when several agents share one budget (belo
   "perRailDailyUsd": { "evm": 0.75, "solana": 0.75 },
   "allowedMerchants": [],             // non-empty means allowlist only
   "blockedMerchants": ["evil.example"],
-  "allowedNetworks": ["base-sepolia", "base", "solana", "solana-devnet"],
+  "allowedNetworks": ["eip155:84532", "eip155:8453", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"],
   "allowedRails": ["evm", "solana"],
   "preferRail": "evm"                 // when the merchant offers both
 }
@@ -101,19 +103,18 @@ npm test                    # 18 tests, no network needed
 
 Try it unpaid: `curl -s -X POST localhost:4032/policy-check -H 'content-type: application/json' -d '{"merchant":"api.example.com","amountUsd":0.02}'` returns the 402 challenge with both rails. `npm run client` pays it with `examples/agent-client.ts`.
 
-A denial is a paid `200` with `allowed: false`: you bought the answer. A body the check cannot evaluate (missing or non-string `merchant`, non-finite or negative `amountUsd`, unknown `rail`, non-string `network`, `resource` or `approvalRef`) is answered `400 BAD_REQUEST` before the payment is verified or settled, so it costs nothing. `policyDigest` binds a verdict to the exact policy that produced it.
+A denial is a paid `200` with `allowed: false`: you bought the answer. A body the check cannot evaluate (missing or non-string `merchant`, non-finite or negative `amountUsd`, unknown `rail`, non-string `network`, `resource` or `approvalRef`) is answered `400 BAD_REQUEST` before the payment is verified or settled, so it costs nothing. The payment settles only after the route answered below 400. `policyDigest` binds a verdict to the exact policy that produced it.
 
 ## What the 402 asks for
 
 | | EVM rail | Solana rail |
 |---|---|---|
-| Amount | 1000 USDC base units ($0.001, 6 decimals) | same |
-| Network | `NETWORK`: `base-sepolia` (default) or `base` | `solana` (mainnet) unless `SOLANA_NETWORK=devnet`, then `solana-devnet` |
+| Amount | `amount` 1000 USDC atomic units ($0.001, 6 decimals) | same |
+| Network (CAIP-2) | Base Sepolia `eip155:84532` (default); `NETWORK=base` → `eip155:8453` | Solana Devnet `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1`; follows `NETWORK` (mainnet `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` with `base`) unless `SOLANA_NETWORK` is set |
 | Pay to | `PAY_TO_ADDRESS` | `SOLANA_PAY_TO_ADDRESS` |
-| Facilitator | `FACILITATOR_URL`, default `https://x402.org/facilitator` | `SOLANA_FACILITATOR_URL`, default `https://facilitator.payai.network` |
 | Timeout | `maxTimeoutSeconds: 60` | same |
 
-Both rails appear in every challenge and the payer picks one. On Solana the facilitator's fee payer covers the network fee, so the payer needs USDC only. The x402.org facilitator lists test networks only, so for `base` mainnet point `FACILITATOR_URL` at one that supports it (the payai facilitator lists `base`). A missing or invalid payment is a `402`; a facilitator that cannot be reached is a `502`; if neither rail has a valid receive address the daemon answers `500 no_payment_rail`.
+The daemon speaks x402 v2: the challenge is in the `PAYMENT-REQUIRED` header (and the body), the payment arrives in `PAYMENT-SIGNATURE`, the receipt goes back in `PAYMENT-RESPONSE`. Both rails appear in every challenge and the payer picks one. One facilitator settles both rails: `https://x402.org/facilitator` on testnets, `https://facilitator.payai.network` on mainnet, unless `FACILITATOR_URL` is set; rails it cannot settle are left out at startup. On Solana the facilitator's fee payer (read from its `/supported` list) covers the network fee, so the payer needs USDC only. The payment settles only after `/policy-check` answers below 400. A missing or invalid payment, or an x402 v1 `X-PAYMENT` header, is a `402`; a facilitator that cannot be reached is a `502`/`503`; if neither rail has a valid receive address the daemon answers `500 no_payment_rail`.
 
 ## Configuration
 
@@ -121,9 +122,10 @@ Both rails appear in every challenge and the payer picks one. On Solana the faci
 |---|---|---|
 | `PORT` | `4032` | HTTP port |
 | `PAY_TO_ADDRESS`, `SOLANA_PAY_TO_ADDRESS` | the x402 Suite's public addresses | Where the $0.001 fees go. Set your own to be paid. |
-| `NETWORK` | `base-sepolia` | `base` for mainnet |
-| `SOLANA_NETWORK` | mainnet (`.env.example` says `mainnet-beta`) | Only the value `devnet` selects devnet; anything else is mainnet |
-| `FACILITATOR_URL`, `SOLANA_FACILITATOR_URL`, `SOLANA_RPC_URL`, `SOLANA_FEE_PAYER` | see above | Facilitators, Solana RPC, optional fee payer |
+| `NETWORK` | `base-sepolia` | `base` for mainnet, or a CAIP-2 id |
+| `SOLANA_NETWORK` | follows `NETWORK` | `devnet` or `mainnet-beta`, or a CAIP-2 id. Unset: Devnet with Base Sepolia, mainnet with Base |
+| `FACILITATOR_URL` | x402.org on testnets, PayAI on mainnet | One facilitator for both rails |
+| `SOLANA_RPC_URL` | Solana mainnet public RPC | Used by the optional Phantom checkout helper |
 | `POLICY_FILE` | `config/policy.json` | Policy. If unreadable, falls back to `{ dailyBudgetUsd: 1, perRequestMaxUsd: 0.1 }`. |
 | `LEDGER_FILE` | `data/spend-ledger.json` | Ledger persisted as JSON |
 | `ADMIN_KEY` | `dev-admin-key` | Guards `/ledger` and `/record-spend` |
@@ -136,7 +138,7 @@ Set `ADMIN_KEY` and `SIGNING_SECRET` before exposing the daemon: both defaults a
 
 - It is advisory. It cannot stop a payer that skips the wrapper or ignores a verdict.
 - No budget reservation. A check does not hold the money, so concurrent agents can each be approved for the same last dollar until a `spend` is recorded. `approved-intent` ledger entries do not consume budget.
-- `wrapPayerFetch` converts `maxAmountRequired` to dollars as `value / 1e6`, assuming 6-decimal USDC. It does not inspect the asset.
+- `wrapPayerFetch` converts `amount` to dollars as `value / 1e6`, assuming 6-decimal USDC. It does not inspect the asset.
 - With a plain `WalletPolicy`, the library ledger is in memory and starts empty each process. Pass a `PolicyEngine` with a `ledgerFile` to persist and share it.
 - The daemon appends every paid check to the ledger file with no pruning.
 - `/policy-check` charges $0.001 even when the verdict is a denial. Evaluating an intent with the library `check()` costs nothing.
@@ -150,7 +152,7 @@ Set `ADMIN_KEY` and `SIGNING_SECRET` before exposing the daemon: both defaults a
 A spending-policy engine for agents that pay with x402. It checks an intended payment against budgets, caps, allow and block lists and an approval threshold, and answers allow or deny with a reason. It is not a wallet in the custody sense: it never sees private keys.
 
 ### How do I stop my agent overspending on x402?
-Wrap the paying fetch with `wrapPayerFetch`. The policy runs before the payment is signed and throws `PolicyViolationError` on a violation, so a blocked payment is never signed or settled. `x402-fetch`'s `maxValue` only caps one payment; this adds daily, per-merchant and per-rail budgets.
+Wrap the paying fetch with `wrapPayerFetch`. The policy runs before the payment is signed and throws `PolicyViolationError` on a violation, so a blocked payment is never signed or settled. The x402 client's per-payment spend cap only caps one payment; this adds daily, per-merchant and per-rail budgets.
 
 ### Does it work on both Base and Solana?
 Yes. Rails are `evm` (USDC on Base or Base Sepolia) and `solana` (USDC). `allowedRails`, `perRailDailyUsd` and `preferRail` apply to each. The merchant must offer the rail and your signer must support it.
